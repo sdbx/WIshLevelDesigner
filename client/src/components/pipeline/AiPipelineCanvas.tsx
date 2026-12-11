@@ -10,6 +10,7 @@ import {
   Globe,
   Image as ImageIcon,
   Loader2,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -97,6 +98,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   const [dbPickVal, setDbPickVal] = useState('');
   const [contextMenu, setContextMenu] = useState<PipelineContextMenu | null>(null);
   const [wireDropMenu, setWireDropMenu] = useState<WireDropMenuState | null>(null);
+  const [editingTitleNodeId, setEditingTitleNodeId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const runCancelledRef = useRef(false);
@@ -830,7 +832,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
 
         <div className="flex items-center gap-1.5 text-xs text-[#57606a]">
           <span className="hidden xl:inline text-[11px] text-[#8c959f] mr-1">
-            핀 드래그→빈 곳에 놓아 노드 생성 · 우클릭: 메뉴/이동
+            핀 드래그→빈 곳에 놓아 노드 생성 · 휠클릭/우클릭 드래그: 이동 · 우클릭: 메뉴
           </span>
           <button
             type="button"
@@ -891,6 +893,30 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       <div
         ref={containerRef}
         onContextMenu={(e) => e.preventDefault()}
+        onMouseDownCapture={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+          }
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onPointerDownCapture={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu(null);
+            setWireDropMenu(null);
+            setDragState({
+              kind: 'pan',
+              isRightClick: false,
+              startX: e.clientX,
+              startY: e.clientY,
+              origPanX: pan.x,
+              origPanY: pan.y,
+            });
+          }
+        }}
         onPointerDown={(e) => {
           setContextMenu(null);
           setWireDropMenu(null);
@@ -911,7 +937,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
           }
 
           if (
-            e.button === 1 ||
             e.target === containerRef.current ||
             (e.target as HTMLElement).dataset.canvasBg
           ) {
@@ -982,7 +1007,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
           backgroundSize: `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`,
           backgroundPosition: `${pan.x}px ${pan.y}px`,
         }}
-        className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
+        className={`flex-1 relative overflow-hidden ${
+          dragState?.kind === 'pan' ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
       >
         <div
           data-canvas-bg="true"
@@ -1127,7 +1154,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       origY: node.y,
                     });
                   }}
-                  className={`px-3 py-2 border-b rounded-t-xl flex items-center justify-between gap-2 cursor-move ${headerColors[node.type]}`}
+                  className={`px-3 py-2.5 border-b rounded-t-xl flex items-center justify-between gap-2 cursor-move select-none ${headerColors[node.type]}`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     {node.type === 'text' && <FileText className="w-3.5 h-3.5 shrink-0" />}
@@ -1138,21 +1165,54 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                     {node.type === 'output-image' && (
                       <ImageIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />
                     )}
-                    <input
-                      type="text"
-                      value={node.title}
-                      onChange={(e) => patchNode(node.id, { title: e.target.value })}
-                      className="font-bold text-xs bg-transparent border border-transparent hover:border-black/15 focus:border-blue-500 focus:bg-white rounded px-1 py-0.5 min-w-0 flex-1 focus:outline-none"
-                    />
+                    {editingTitleNodeId === node.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={node.title}
+                        onChange={(e) => patchNode(node.id, { title: e.target.value })}
+                        onBlur={() => setEditingTitleNodeId(null)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') {
+                            setEditingTitleNodeId(null);
+                          }
+                        }}
+                        className="font-bold text-xs bg-white border border-blue-500 rounded px-1.5 py-0.5 min-w-0 flex-1 focus:outline-none"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingTitleNodeId(node.id);
+                        }}
+                        title="더블클릭하여 제목 수정 · 드래그하여 이동"
+                        className="font-bold text-xs truncate flex-1 py-0.5"
+                      >
+                        {node.title}
+                      </span>
+                    )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => removeNode(node.id)}
-                    className="p-0.5 rounded hover:bg-black/10 text-[#656d76] cursor-pointer"
-                    title="노드 삭제"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setEditingTitleNodeId(node.id);
+                      }}
+                      className="p-0.5 rounded hover:bg-black/10 text-[#656d76] cursor-pointer"
+                      title="제목 편집"
+                    >
+                      <Pencil className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeNode(node.id)}
+                      className="p-0.5 rounded hover:bg-black/10 text-[#656d76] cursor-pointer"
+                      title="노드 삭제"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Body */}

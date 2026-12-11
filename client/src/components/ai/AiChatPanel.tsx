@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Database,
@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
+import { useWorkspace } from '../../context/WorkspaceContext';
 import { rollbackWorkspaceHistory, runAiChatApi } from '../../lib/api';
 import type { AiChatMessage, EntityType } from '../../types/workspace';
 import { MentionEditor } from '../editor/MentionEditor';
@@ -113,15 +114,68 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   onOpenSettings,
   onSelectEntity,
 }) => {
-  const [messages, setMessages] = useState<AiChatMessage[]>([]);
+  const { user } = useWorkspace();
+  const storageKey = `wishwalk_ai_chat_${user.userId}`;
+
+  const [messages, setMessages] = useState<AiChatMessage[]>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { messages?: AiChatMessage[] };
+        if (Array.isArray(parsed.messages)) return parsed.messages;
+      }
+    } catch {}
+    return [];
+  });
   const [prompt, setPrompt] = useState('');
-  const [includePageContext, setIncludePageContext] = useState(true);
-  const [allowDbWrite, setAllowDbWrite] = useState(true);
-  const [allowWebSearch, setAllowWebSearch] = useState(false);
+  const [includePageContext, setIncludePageContext] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { includePageContext?: boolean };
+        if (typeof parsed.includePageContext === 'boolean') return parsed.includePageContext;
+      }
+    } catch {}
+    return true;
+  });
+  const [allowDbWrite, setAllowDbWrite] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { allowDbWrite?: boolean };
+        if (typeof parsed.allowDbWrite === 'boolean') return parsed.allowDbWrite;
+      }
+    } catch {}
+    return true;
+  });
+  const [allowWebSearch, setAllowWebSearch] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(storageKey);
+      if (saved) {
+        const parsed = JSON.parse(saved) as { allowWebSearch?: boolean };
+        if (typeof parsed.allowWebSearch === 'boolean') return parsed.allowWebSearch;
+      }
+    } catch {}
+    return false;
+  });
   const [sending, setSending] = useState(false);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          messages: messages.slice(-60),
+          includePageContext,
+          allowDbWrite,
+          allowWebSearch,
+        })
+      );
+    } catch {}
+  }, [storageKey, messages, includePageContext, allowDbWrite, allowWebSearch]);
 
   const handleStop = () => {
     abortRef.current?.abort();

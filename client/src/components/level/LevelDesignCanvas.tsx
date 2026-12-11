@@ -575,7 +575,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
 
         <div className="flex items-center gap-1.5 text-xs text-[#57606a]">
           <span className="hidden xl:inline text-[11px] text-[#8c959f] mr-1">
-            휠: 확대/축소 · 우클릭 드래그: 이동 · 우클릭: 메뉴
+            휠: 확대/축소 · 휠클릭/우클릭 드래그: 이동 · 우클릭: 메뉴
           </span>
           <button
             type="button"
@@ -621,6 +621,29 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       <div
         ref={containerRef}
         onContextMenu={(e) => e.preventDefault()}
+        onMouseDownCapture={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+          }
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+        onPointerDownCapture={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu(null);
+            setDragState({
+              kind: 'pan',
+              isRightClick: false,
+              startX: e.clientX,
+              startY: e.clientY,
+              origPanX: pan.x,
+              origPanY: pan.y,
+            });
+          }
+        }}
         onPointerDown={(e) => {
           setContextMenu(null);
           const rect = containerRef.current?.getBoundingClientRect();
@@ -640,7 +663,6 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
           }
 
           if (
-            e.button === 1 ||
             e.target === containerRef.current ||
             (e.target as HTMLElement).dataset.canvasBg
           ) {
@@ -670,7 +692,9 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
           backgroundSize: `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`,
           backgroundPosition: `${pan.x}px ${pan.y}px`,
         }}
-        className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
+        className={`flex-1 relative overflow-hidden ${
+          dragState?.kind === 'pan' ? 'cursor-grabbing' : 'cursor-grab'
+        }`}
       >
         <div
           data-canvas-bg="true"

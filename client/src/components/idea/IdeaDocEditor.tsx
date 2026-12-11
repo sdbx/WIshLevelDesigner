@@ -107,27 +107,31 @@ function convertTokensToHtml(str: string): string {
     );
 }
 
-function legacyPlainTextToHtml(raw: string): string {
-  if (!raw) return '<p></p>';
-  const trimmed = raw.trimStart();
-  const isAlreadyHtml =
-    trimmed.startsWith('<p') ||
-    trimmed.startsWith('<h') ||
-    trimmed.startsWith('<ul') ||
-    trimmed.startsWith('<ol') ||
-    trimmed.startsWith('<table') ||
-    trimmed.startsWith('<blockquote') ||
-    trimmed.startsWith('<pre') ||
-    trimmed.startsWith('<img') ||
-    trimmed.startsWith('<hr');
+function legacyPlainTextToHtml(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw) return '<p></p>';
+  try {
+    const trimmed = raw.trimStart();
+    const isAlreadyHtml =
+      trimmed.startsWith('<p') ||
+      trimmed.startsWith('<h') ||
+      trimmed.startsWith('<ul') ||
+      trimmed.startsWith('<ol') ||
+      trimmed.startsWith('<table') ||
+      trimmed.startsWith('<blockquote') ||
+      trimmed.startsWith('<pre') ||
+      trimmed.startsWith('<img') ||
+      trimmed.startsWith('<hr');
 
-  const withTokens = convertTokensToHtml(raw);
-  if (isAlreadyHtml) {
-    return withTokens;
+    const withTokens = convertTokensToHtml(raw);
+    if (isAlreadyHtml) {
+      return withTokens;
+    }
+
+    const parsed = marked.parse(withTokens, { gfm: true, breaks: true, async: false });
+    return typeof parsed === 'string' && parsed.trim() ? parsed : '<p></p>';
+  } catch {
+    return `<p>${escapeHtml(raw)}</p>`;
   }
-
-  const parsed = marked.parse(withTokens, { gfm: true, breaks: true, async: false });
-  return typeof parsed === 'string' && parsed.trim() ? parsed : '<p></p>';
 }
 
 export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEntity }) => {

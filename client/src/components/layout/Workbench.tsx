@@ -37,6 +37,45 @@ interface PaneState {
   activeTabId: string | null;
 }
 
+class TabErrorBoundary extends React.Component<
+  { tabKey: string; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { tabKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error.message || '렌더링 오류' };
+  }
+
+  componentDidUpdate(prevProps: { tabKey: string }) {
+    if (prevProps.tabKey !== this.props.tabKey && this.state.hasError) {
+      this.setState({ hasError: false, message: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="h-full flex flex-col items-center justify-center p-6 text-center text-xs text-[#57606a] gap-2">
+          <p className="font-bold text-red-600">문서/탭을 표시하는 중 오류가 발생했습니다.</p>
+          <p className="text-[11px] text-[#8c959f]">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: '' })}
+            className="px-3 py-1.5 rounded-lg bg-blue-600 text-white font-semibold cursor-pointer"
+          >
+            다시 열기
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 function getTabIcon(kind: TabKind) {
   if (kind === 'db-items') return <Box className="w-3.5 h-3.5 text-blue-600 shrink-0" />;
   if (kind === 'db-attributes') return <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />;
@@ -303,6 +342,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     ) {
       return (
         <DatabaseView
+          key={tab.id}
           kind={tab.kind}
           onInspect={handleInspect}
           onOpenRoomEditor={handleOpenRoomEditor}
@@ -311,12 +351,19 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     }
 
     if (tab.kind === 'idea' && tab.resourceId) {
-      return <IdeaDocEditor docId={tab.resourceId} onSelectEntity={handleInspect} />;
+      return (
+        <IdeaDocEditor
+          key={tab.id}
+          docId={tab.resourceId}
+          onSelectEntity={handleInspect}
+        />
+      );
     }
 
     if (tab.kind === 'levelmap' && tab.resourceId) {
       return (
         <LevelDesignCanvas
+          key={tab.id}
           mapId={tab.resourceId}
           onInspect={handleInspect}
           onOpenRoomEditor={handleOpenRoomEditor}
@@ -327,6 +374,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     if (tab.kind === 'room-editor' && tab.resourceId) {
       return (
         <RoomEditor
+          key={tab.id}
           roomId={tab.resourceId}
           onSelectEntity={handleInspect}
           onNavigateBacklink={handleNavigateBacklink}
@@ -337,6 +385,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     if (tab.kind === 'pipeline' && tab.resourceId) {
       return (
         <AiPipelineCanvas
+          key={tab.id}
           pipelineId={tab.resourceId}
           pageContext={pageContext}
           onInspect={handleInspect}
@@ -448,7 +497,11 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
         </div>
 
         {/* Tab Body */}
-        <div className="flex-1 min-h-0 overflow-hidden">{renderPaneContent(currentTab)}</div>
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <TabErrorBoundary tabKey={currentTab?.id || 'empty'}>
+            {renderPaneContent(currentTab)}
+          </TabErrorBoundary>
+        </div>
       </div>
     );
   };
