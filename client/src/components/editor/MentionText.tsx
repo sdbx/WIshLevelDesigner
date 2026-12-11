@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Box, DoorOpen, Sparkles, Zap } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { resolveMentionToken } from '../../lib/mentions';
 import type { EntityType } from '../../types/workspace';
 import { EntityHoverPreview } from './EntityHoverPreview';
 
@@ -47,15 +48,15 @@ interface MentionTextProps {
   onSelectEntity?: (type: EntityType, id: string) => void;
 }
 
-const TOKEN_SPLIT_REGEX = /(\[\[(?:item|attr|action|room):[^\]]+\]\])/g;
-const TOKEN_MATCH_REGEX = /^\[\[(item|attr|action|room):([^\]]+)\]\]$/;
+const TOKEN_SPLIT_REGEX = /(\[\[[^\]]+\]\])/g;
+const TOKEN_MATCH_REGEX = /^\[\[([^\]]+)\]\]$/;
 
 export const MentionText: React.FC<MentionTextProps> = ({
   text,
   className = '',
   onSelectEntity,
 }) => {
-  const { getEntityName } = useWorkspace();
+  const { items, attributes, actions, rooms, getEntityName } = useWorkspace();
   const [hoverInfo, setHoverInfo] = useState<{
     type: EntityType;
     id: string;
@@ -67,6 +68,7 @@ export const MentionText: React.FC<MentionTextProps> = ({
   }
 
   const parts = text.split(TOKEN_SPLIT_REGEX);
+  const lookup = { items, attributes, actions, rooms };
 
   return (
     <span className={`whitespace-pre-wrap break-words ${className}`}>
@@ -75,8 +77,11 @@ export const MentionText: React.FC<MentionTextProps> = ({
         if (!m) {
           return <React.Fragment key={idx}>{part}</React.Fragment>;
         }
-        const type = m[1] as EntityType;
-        const id = m[2];
+        const resolved = resolveMentionToken(m[1], lookup);
+        if (!resolved) {
+          return <React.Fragment key={idx}>{part}</React.Fragment>;
+        }
+        const { type, id } = resolved;
         const meta = ENTITY_META[type];
         const name = getEntityName(type, id);
 

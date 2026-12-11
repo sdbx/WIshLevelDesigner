@@ -58,6 +58,79 @@ let activeDeviceProc: ChildProcess | null = null;
 let activeBrowserSession: BrowserLoginSession | null = null;
 let activeBrowserProc: ChildProcess | null = null;
 
+function normalizeIdeaDocMentions(content: string, doc: ReturnType<typeof getLiveDoc>): string {
+  if (!content) return content;
+
+  const collectEntries = (mapName: string): Array<{ id: string; name: string }> => {
+    const res: Array<{ id: string; name: string }> = [];
+    doc.getMap(mapName).forEach((val, key) => {
+      const rec = (val && typeof val === 'object' ? val : {}) as Record<string, unknown>;
+      res.push({ id: String(rec.id || key), name: String(rec.name || '') });
+    });
+    return res;
+  };
+
+  const buckets = {
+    item: collectEntries('items'),
+    attr: collectEntries('attributes'),
+    action: collectEntries('actions'),
+    room: collectEntries('rooms'),
+  };
+
+  const mapAlias = (rawType: string): keyof typeof buckets | null => {
+    const k = rawType.trim().toLowerCase();
+    if (k === 'item' || k === '아이템') return 'item';
+    if (k === 'attr' || k === 'attribute' || k === '속성') return 'attr';
+    if (k === 'action' || k === '행위' || k === '행동') return 'action';
+    if (k === 'room' || k === '방') return 'room';
+    return null;
+  };
+
+  const resolveInner = (rawInner: string): string | null => {
+    const trimmed = rawInner.trim();
+    if (!trimmed) return null;
+    const pipeIdx = trimmed.indexOf('|');
+    const target = (pipeIdx >= 0 ? trimmed.slice(0, pipeIdx) : trimmed).trim();
+    if (!target) return null;
+
+    const colonIdx = target.indexOf(':');
+    if (colonIdx >= 0) {
+      const type = mapAlias(target.slice(0, colonIdx));
+      const rawRef = target.slice(colonIdx + 1).trim();
+      if (!type || !rawRef) return null;
+      const list = buckets[type];
+      const byId = list.find((e) => e.id === rawRef);
+      if (byId) return `[[${type}:${byId.id}]]`;
+      const lower = rawRef.toLowerCase();
+      const byName = list.find((e) => e.name.trim().toLowerCase() === lower);
+      if (byName) return `[[${type}:${byName.id}]]`;
+      return `[[${type}:${rawRef}]]`;
+    }
+
+    const order: Array<keyof typeof buckets> = ['item', 'room', 'action', 'attr'];
+    for (const type of order) {
+      const byId = buckets[type].find((e) => e.id === target);
+      if (byId) return `[[${type}:${byId.id}]]`;
+    }
+    const lower = target.toLowerCase();
+    for (const type of order) {
+      const byName = buckets[type].find((e) => e.name.trim().toLowerCase() === lower);
+      if (byName) return `[[${type}:${byName.id}]]`;
+    }
+    return null;
+  };
+
+  const segments = content.split(/(```[\s\S]*?```)/g);
+  return segments
+    .map((seg, idx) => {
+      if (idx % 2 === 1) return seg;
+      return seg
+        .replace(/`\[\[([^\]]+)\]\]`/g, (full, inner: string) => resolveInner(inner) ?? full)
+        .replace(/\[\[([^\]]+)\]\]/g, (full, inner: string) => resolveInner(inner) ?? full);
+    })
+    .join('');
+}
+
 function stripAnsi(str: string): string {
   // eslint-disable-next-line no-control-regex
   return str.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
@@ -812,7 +885,7 @@ function executeWorkspaceTool(
   if (toolName === 'create_idea_doc') {
     const id = `file-idea-${uuidv4().slice(0, 8)}`;
     const name = String(args.name || 'AI 생성 문서');
-    const content = String(args.content || '');
+    const content = normalizeIdeaDocMentions(String(args.content || ''), doc);
     const parentId = args.parentId ? String(args.parentId) : null;
     ensureBackup(`문서 생성 ${name}`);
     const filesMap = doc.getMap('files');
@@ -833,7 +906,7 @@ function executeWorkspaceTool(
 
   if (toolName === 'update_idea_doc') {
     const id = String(args.id || '');
-    const content = String(args.content || '');
+    const content = normalizeIdeaDocMentions(String(args.content || ''), doc);
     const name = args.name !== undefined ? String(args.name) : undefined;
     ensureBackup(`문서 수정 ${id}`);
     const filesMap = doc.getMap('files');
@@ -1239,8 +1312,8 @@ export async function runAiAgent(params: {
             : '- create_image_asset({ prompt?, title?, svg, attachTo?: { type: "item"|"room"|"idea", id: "..." } }): 현재 OpenAI API Key가 미등록 상태이므로 깔끔한 SVG 일러스트로 저장합니다. attachTo를 지정하면 해당 아이템/방/문서에 즉시 등록합니다.',
           '- create_folder({ name, parentId? }): 탐색기 폴더 생성',
           '- create_level_map({ name, parentId?, nodes?, edges?, annotations? }): 새 레벨디자인 맵 생성',
-          '- create_idea_doc({ name, content, parentId? }): 새 아이디어 문서 생성 (마크다운 문법 #, ##, **, 표 | col |, 목록, [[type:id]] 멘션 지원)',
-          '- update_idea_doc({ id, name?, content }): 기존 아이디어 문서 수정 (마크다운 또는 HTML 지원)',
+          '- create_idea_doc({ name, content, parentId? }): 새 아이디어 문서 생성 (마크다운 문법 #, ##, **, 표 | col |, 목록, [[type:id]] 멘션 지원 — [[type:id]]는 백틱(`)으로 감싸지 마세요)',
+          '- update_idea_doc({ id, name?, content }): 기존 아이디어 문서 수정 (마크다운 또는 HTML 지원, [[type:id]]는 백틱(`)으로 감싸지 마세요)',
           '- update_level_map({ id, nodes?, edges?, annotations? }): 레벨디자인 맵 수정',
           '- delete_file({ id }): 탐색기 파일/폴더 삭제',
         ].join('\n')

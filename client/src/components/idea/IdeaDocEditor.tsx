@@ -32,6 +32,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { uploadImageFile } from '../../lib/api';
 import { extractMentions } from '../../lib/backlinks';
+import { resolveMentionToken, type EntityLookup } from '../../lib/mentions';
 import type { EntityType } from '../../types/workspace';
 import { EntityMentionExtension } from '../editor/EntityMentionExtension';
 import { ENTITY_META, EntityIcon } from '../editor/MentionText';
@@ -92,25 +93,37 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
-function convertTokensToHtml(str: string): string {
-  return str
-    .replace(
-      /\[\[(item|attr|action|room):([^\]]+)\]\]/g,
-      (_m, type: string, id: string) =>
-        `<span data-entity-mention="true" data-entity-type="${escapeHtml(
-          type
-        )}" data-entity-id="${escapeHtml(id)}"></span>`
-    )
-    .replace(
-      /\[이미지:\s*([^\]]+)\]/g,
-      (_m, url: string) => `\n<img src="${escapeHtml(url.trim())}" />\n`
-    );
+function makeMentionSpan(type: EntityType, id: string): string {
+  return `<span data-entity-mention="true" data-entity-type="${escapeHtml(
+    type
+  )}" data-entity-id="${escapeHtml(id)}"></span>`;
 }
 
-function legacyPlainTextToHtml(raw: unknown): string {
+function healEscapedMentionSpans(str: string): string {
+  return str.replace(
+    /(?:<code>)?&lt;span\b(?:(?!&gt;).)*?data-entity-mention=(?:&quot;|"|')true(?:&quot;|"|')(?:(?!&gt;).)*?&gt;\s*&lt;\/span&gt;(?:<\/code>)?/gi,
+    (match) => {
+      const typeMatch = match.match(
+        /data-entity-type=(&quot;|"|')(.+?)\1/i
+      );
+      const idMatch = match.match(
+        /data-entity-id=(&quot;|"|')(.+?)\1/i
+      );
+      if (!typeMatch || !idMatch) return match;
+      const rawType = typeMatch[2].trim().toLowerCase();
+      if (rawType !== 'item' && rawType !== 'attr' && rawType !== 'action' && rawType !== 'room') {
+        return match;
+      }
+      return makeMentionSpan(rawType as EntityType, idMatch[2].trim());
+    }
+  );
+}
+
+function docContentToHtml(raw: unknown, lookup: EntityLookup): string {
   if (typeof raw !== 'string' || !raw) return '<p></p>';
   try {
-    const trimmed = raw.trimStart();
+    const healed = healEscapedMentionSpans(raw);
+    const trimmed = healed.trimStart();
     const isAlreadyHtml =
       trimmed.startsWith('<p') ||
       trimmed.startsWith('<h') ||
@@ -120,15 +133,57 @@ function legacyPlainTextToHtml(raw: unknown): string {
       trimmed.startsWith('<blockquote') ||
       trimmed.startsWith('<pre') ||
       trimmed.startsWith('<img') ||
-      trimmed.startsWith('<hr');
+      trimmed.startsWith('<hr') ||
+      trimmed.startsWith('<div');
 
-    const withTokens = convertTokensToHtml(raw);
+    const tokenToSpan = (inner: string): string | null => {
+      const resolved = resolveMentionToken(inner, lookup);
+      if (!resolved) return null;
+      return makeMentionSpan(resolved.type, resolved.id);
+    };
+
     if (isAlreadyHtml) {
-      return withTokens;
+      return healed
+        .replace(/<code>\s*\[\[([^\]]+)\]\]\s*<\/code>/g, (full, inner: string) => {
+          return tokenToSpan(inner) ?? full;
+        })
+        .replace(/\[\[([^\]]+)\]\]/g, (full, inner: string) => {
+          return tokenToSpan(inner) ?? full;
+        })
+        .replace(
+          /\[이미지:\s*([^\]]+)\]/g,
+          (_m, url: string) => `\n<img src="${escapeHtml(url.trim())}" />\n`
+        );
     }
 
-    const parsed = marked.parse(withTokens, { gfm: true, breaks: true, async: false });
-    return typeof parsed === 'string' && parsed.trim() ? parsed : '<p></p>';
+    const placeholders: string[] = [];
+    const stashMention = (full: string, inner: string): string => {
+      const span = tokenToSpan(inner);
+      if (!span) return full;
+      const idx = placeholders.length;
+      placeholders.push(span);
+      return `WWMENTION${idx}WW`;
+    };
+
+    const segments = healed.split(/(```[\s\S]*?```)/g);
+    const processed = segments
+      .map((seg, i) => {
+        if (i % 2 === 1) return seg;
+        return seg
+          .replace(/`\[\[([^\]]+)\]\]`/g, stashMention)
+          .replace(/\[\[([^\]]+)\]\]/g, stashMention)
+          .replace(
+            /\[이미지:\s*([^\]]+)\]/g,
+            (_m, url: string) => `\n<img src="${escapeHtml(url.trim())}" />\n`
+          );
+      })
+      .join('');
+
+    const parsed = marked.parse(processed, { gfm: true, breaks: true, async: false });
+    if (typeof parsed !== 'string' || !parsed.trim()) return '<p></p>';
+    return parsed.replace(/WWMENTION(\d+)WW/g, (_m, idxStr: string) => {
+      return placeholders[Number(idxStr)] ?? '';
+    });
   } catch {
     return `<p>${escapeHtml(raw)}</p>`;
   }
@@ -153,7 +208,11 @@ export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEnt
 
   const file = files.find((f) => f.id === docId);
   const doc = ideaDocs[docId] || { id: docId, content: '' };
-  const initialHtml = useMemo(() => legacyPlainTextToHtml(doc.content), [docId]);
+  const entityLookup = useMemo<EntityLookup>(
+    () => ({ items, attributes, actions, rooms }),
+    [items, attributes, actions, rooms]
+  );
+  const initialHtml = useMemo(() => docContentToHtml(doc.content, entityLookup), [docId]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -260,12 +319,12 @@ export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEnt
   // Sync external Yjs updates cleanly
   useEffect(() => {
     if (!editor) return;
-    const incomingHtml = legacyPlainTextToHtml(doc.content);
+    const incomingHtml = docContentToHtml(doc.content, entityLookup);
     if (incomingHtml !== lastHtmlRef.current && incomingHtml !== editor.getHTML()) {
       lastHtmlRef.current = incomingHtml;
       editor.commands.setContent(incomingHtml, { emitUpdate: false });
     }
-  }, [doc.content, editor]);
+  }, [doc.content, editor, entityLookup]);
 
   // Detect `/` slash trigger on selection/update
   useEffect(() => {

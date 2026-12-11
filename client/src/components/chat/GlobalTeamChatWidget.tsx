@@ -1,5 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2, MessageCircle, Minimize2, Minus, Send, Users } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  GripVertical,
+  Maximize2,
+  MessageCircle,
+  Minimize2,
+  Minus,
+  Send,
+  Users,
+} from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { GLOBAL_CHAT_ID, useWorkspace } from '../../context/WorkspaceContext';
 import type { AiChatMessage, EntityType } from '../../types/workspace';
@@ -10,17 +18,93 @@ interface GlobalTeamChatWidgetProps {
   onSelectEntity: (type: EntityType, id: string) => void;
 }
 
+type ViewMode = 'minimized' | 'normal' | 'maximized';
+
+const STORAGE_KEY = 'wishwalk_global_chat_pos';
+
+function getFallbackDimensions(mode: ViewMode): { w: number; h: number } {
+  if (typeof window === 'undefined') {
+    return { w: 180, h: 40 };
+  }
+  if (mode === 'minimized') return { w: 180, h: 40 };
+  if (mode === 'maximized') {
+    return {
+      w: Math.min(580, window.innerWidth * 0.92),
+      h: Math.min(640, window.innerHeight * 0.84),
+    };
+  }
+  return { w: 350, h: Math.min(430, window.innerHeight * 0.75) };
+}
+
+function loadInitialPosition(): { x: number; y: number } {
+  const defaultPos =
+    typeof window !== 'undefined'
+      ? { x: 256, y: Math.max(16, window.innerHeight - 56) }
+      : { x: 256, y: 600 };
+
+  if (typeof window === 'undefined') return defaultPos;
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return defaultPos;
+    const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+    if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // ignore invalid stored position
+  }
+  return defaultPos;
+}
+
 export const GlobalTeamChatWidget: React.FC<GlobalTeamChatWidgetProps> = ({
   onSelectEntity,
 }) => {
   const { user, peers, globalChatMessages, appendChatMessage } = useWorkspace();
-  const [viewMode, setViewMode] = useState<'minimized' | 'normal' | 'maximized'>('minimized');
+  const [viewMode, setViewMode] = useState<ViewMode>('minimized');
   const [draft, setDraft] = useState('');
   const [unreadCount, setUnreadCount] = useState(0);
+  const [pos, setPos] = useState<{ x: number; y: number }>(loadInitialPosition);
+  const [isDragging, setIsDragging] = useState(false);
+
   const lastSeenCountRef = useRef(globalChatMessages.length);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const widgetRef = useRef<HTMLDivElement | null>(null);
+  const posRef = useRef(pos);
+  posRef.current = pos;
 
   const onlineMembers = peers.filter((p) => p.user);
+
+  const clampPos = useCallback(
+    (x: number, y: number, mode: ViewMode): { x: number; y: number } => {
+      if (typeof window === 'undefined') return { x, y };
+      const rect = widgetRef.current?.getBoundingClientRect();
+      const fallback = getFallbackDimensions(mode);
+      const w = rect && rect.width > 0 ? rect.width : fallback.w;
+      const h = rect && rect.height > 0 ? rect.height : fallback.h;
+      const maxX = Math.max(8, window.innerWidth - w - 8);
+      const maxY = Math.max(8, window.innerHeight - h - 8);
+      return {
+        x: Math.round(Math.min(Math.max(8, x), maxX)),
+        y: Math.round(Math.min(Math.max(8, y), maxY)),
+      };
+    },
+    []
+  );
+
+  // Re-clamp when viewMode changes or window resizes
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      setPos((prev) => clampPos(prev.x, prev.y, viewMode));
+    });
+    const onResize = () => {
+      setPos((prev) => clampPos(prev.x, prev.y, viewMode));
+    };
+    window.addEventListener('resize', onResize);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [viewMode, clampPos]);
 
   useEffect(() => {
     if (viewMode === 'minimized') {
@@ -35,6 +119,58 @@ export const GlobalTeamChatWidget: React.FC<GlobalTeamChatWidgetProps> = ({
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 40);
     }
   }, [globalChatMessages.length, viewMode]);
+
+  const startDrag = useCallback(
+    (e: React.PointerEvent, isMinimizedPill: boolean) => {
+      if (e.button !== 0) return;
+      if (!isMinimizedPill && (e.target as HTMLElement).closest('button')) {
+        return;
+      }
+      e.preventDefault();
+
+      const startX = e.clientX;
+      const startY = e.clientY;
+      const origX = posRef.current.x;
+      const origY = posRef.current.y;
+      let moved = false;
+
+      const onPointerMove = (ev: PointerEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (!moved && Math.hypot(dx, dy) > 4) {
+          moved = true;
+          setIsDragging(true);
+        }
+        if (moved) {
+          const next = clampPos(origX + dx, origY + dy, viewMode);
+          posRef.current = next;
+          setPos(next);
+        }
+      };
+
+      const onPointerUp = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+        setIsDragging(false);
+
+        if (moved) {
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(posRef.current));
+          } catch {
+            // ignore storage errors
+          }
+        } else if (isMinimizedPill) {
+          setViewMode('normal');
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', onPointerUp);
+      window.addEventListener('pointercancel', onPointerUp);
+    },
+    [clampPos, viewMode]
+  );
 
   const handleSend = () => {
     const clean = draft.trim();
@@ -54,13 +190,25 @@ export const GlobalTeamChatWidget: React.FC<GlobalTeamChatWidgetProps> = ({
 
   if (viewMode === 'minimized') {
     return (
-      <button
-        type="button"
-        onClick={() => setViewMode('normal')}
-        className="fixed bottom-3.5 left-[256px] z-50 px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white shadow-xl border border-slate-700 flex items-center gap-2 text-xs font-semibold cursor-pointer transition-transform hover:scale-105"
-        title="전체 팀 채팅 열기"
+      <div
+        ref={widgetRef}
+        role="button"
+        tabIndex={0}
+        onPointerDown={(e) => startDrag(e, true)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setViewMode('normal');
+          }
+        }}
+        style={{ left: pos.x, top: pos.y }}
+        className={`fixed z-50 px-3 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white shadow-xl border border-slate-700 flex items-center gap-1.5 text-xs font-semibold cursor-grab active:cursor-grabbing select-none touch-none ${
+          isDragging ? '' : 'transition-transform hover:scale-105'
+        }`}
+        title="드래그하여 위치 이동 · 클릭하여 전체 팀 채팅 열기"
       >
-        <MessageCircle className="w-4 h-4 text-emerald-400" />
+        <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+        <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
         <span>전체 채팅</span>
         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300">
           <Users className="w-2.5 h-2.5 text-emerald-400" />
@@ -71,7 +219,7 @@ export const GlobalTeamChatWidget: React.FC<GlobalTeamChatWidgetProps> = ({
             +{unreadCount}
           </span>
         )}
-      </button>
+      </div>
     );
   }
 
@@ -82,11 +230,20 @@ export const GlobalTeamChatWidget: React.FC<GlobalTeamChatWidgetProps> = ({
 
   return (
     <div
-      className={`fixed bottom-3.5 left-[256px] z-50 ${sizeClass} bg-white border border-[#d0d7de] rounded-2xl shadow-2xl flex flex-col overflow-hidden transition-all`}
+      ref={widgetRef}
+      style={{ left: pos.x, top: pos.y }}
+      className={`fixed z-50 ${sizeClass} bg-white border border-[#d0d7de] rounded-2xl shadow-2xl flex flex-col overflow-hidden ${
+        isDragging ? '' : 'transition-[width,height] duration-150'
+      }`}
     >
-      {/* Floating Header */}
-      <div className="px-3.5 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      {/* Floating Header (Draggable) */}
+      <div
+        onPointerDown={(e) => startDrag(e, false)}
+        className="px-3 py-2.5 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0 cursor-grab active:cursor-grabbing select-none touch-none"
+        title="드래그하여 위치 이동"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
+          <GripVertical className="w-3.5 h-3.5 text-slate-400 shrink-0" />
           <MessageCircle className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="text-xs font-bold truncate">전체 팀 채팅</span>
           <span className="px-1.5 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1 shrink-0">
