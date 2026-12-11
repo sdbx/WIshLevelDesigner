@@ -23,7 +23,10 @@ ENV PORT=3001
 ENV DATA_DIR=/app/data
 ENV CODEX_HOME=/app/data/codex
 
-RUN npm install -g @openai/codex
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g @openai/codex
 
 COPY --from=builder /app/server/package*.json ./server/
 COPY --from=builder /app/server/node_modules ./server/node_modules
