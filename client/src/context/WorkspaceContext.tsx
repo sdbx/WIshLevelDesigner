@@ -231,8 +231,8 @@ export const WorkspaceProvider: React.FC<{
         {
           id: `door-${uuidv4().slice(0, 8)}`,
           label: '출입문',
-          gridX: 9,
-          gridY: 4,
+          gridX: 10,
+          gridY: 5,
           side: 'right',
         },
       ],

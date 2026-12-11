@@ -12,11 +12,13 @@ interface RoomEditorProps {
   onNavigateBacklink: (ref: BacklinkRef) => void;
 }
 
+const ROOM_GRID_SIZE = 11;
+
 function inferWallSide(gridX: number, gridY: number): DoorSide {
   const distTop = gridY;
-  const distBottom = 9 - gridY;
+  const distBottom = ROOM_GRID_SIZE - 1 - gridY;
   const distLeft = gridX;
-  const distRight = 9 - gridX;
+  const distRight = ROOM_GRID_SIZE - 1 - gridX;
   const min = Math.min(distTop, distBottom, distLeft, distRight);
   if (min === distTop) return 'top';
   if (min === distRight) return 'right';
@@ -53,7 +55,15 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
   const handleCellClick = (gx: number, gy: number) => {
     const existingDoor = room.doors.find((d) => d.gridX === gx && d.gridY === gy);
     if (existingDoor) {
-      setSelectedDoorId(existingDoor.id);
+      if (toolMode === 'door') {
+        upsertRoom({
+          ...room,
+          doors: room.doors.filter((d) => d.id !== existingDoor.id),
+        });
+        if (selectedDoorId === existingDoor.id) setSelectedDoorId(null);
+      } else {
+        setSelectedDoorId(existingDoor.id);
+      }
       return;
     }
     if (toolMode === 'door') {
@@ -172,12 +182,12 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
         }
       }}
     >
-      {/* Left: 10x10 Grid Area + Outer Free Annotation Margin */}
+      {/* Left: 11x11 Grid Area + Outer Free Annotation Margin */}
       <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
         <div className="px-4 py-2 bg-white border-b border-[#d0d7de] flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <span className="px-2 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[11px] font-semibold">
-              단순 방 에디터 (10×10)
+              단순 방 에디터 (11×11)
             </span>
             <button
               type="button"
@@ -285,7 +295,7 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
           </div>
         )}
 
-        {/* 10x10 Grid Container with generous surrounding space for outside annotations */}
+        {/* 11x11 Grid Container with generous surrounding space for outside annotations */}
         <div
           className="flex-1 overflow-auto p-28 flex items-center justify-center"
           onPointerMove={handleGridPointerMove}
@@ -293,11 +303,15 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
         >
           <div
             ref={gridRef}
-            className="relative w-[460px] h-[460px] shrink-0 bg-white border-2 border-[#8c959f] rounded-lg shadow-sm grid grid-cols-10 grid-rows-10 select-none overflow-visible"
+            style={{
+              gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
+              gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
+            }}
+            className="relative w-[462px] h-[462px] shrink-0 bg-white border-2 border-[#8c959f] rounded-lg shadow-sm grid select-none overflow-visible"
           >
-            {Array.from({ length: 100 }).map((_, idx) => {
-              const gx = idx % 10;
-              const gy = Math.floor(idx / 10);
+            {Array.from({ length: ROOM_GRID_SIZE * ROOM_GRID_SIZE }).map((_, idx) => {
+              const gx = idx % ROOM_GRID_SIZE;
+              const gy = Math.floor(idx / ROOM_GRID_SIZE);
               const doorHere = room.doors.find((d) => d.gridX === gx && d.gridY === gy);
 
               const sideBorderClass = doorHere

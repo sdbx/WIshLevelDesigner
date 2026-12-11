@@ -82,9 +82,38 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
     const nextDoor: RoomDoor = {
       id: `door-${uuidv4().slice(0, 8)}`,
       label: `문 ${(room.doors?.length || 0) + 1}`,
-      gridX: 9,
-      gridY: 4,
+      gridX: 10,
+      gridY: 5,
       side: 'right',
+    };
+    patchRoom({ doors: [...(room.doors || []), nextDoor] });
+  };
+
+  const toggleDoorAtCell = (gx: number, gy: number) => {
+    const existing = (room.doors || []).find((d) => d.gridX === gx && d.gridY === gy);
+    if (existing) {
+      patchRoom({ doors: (room.doors || []).filter((d) => d.id !== existing.id) });
+      return;
+    }
+    const distTop = gy;
+    const distBottom = 10 - gy;
+    const distLeft = gx;
+    const distRight = 10 - gx;
+    const min = Math.min(distTop, distBottom, distLeft, distRight);
+    const side: DoorSide =
+      min === distTop
+        ? 'top'
+        : min === distRight
+          ? 'right'
+          : min === distBottom
+            ? 'bottom'
+            : 'left';
+    const nextDoor: RoomDoor = {
+      id: `door-${uuidv4().slice(0, 8)}`,
+      label: `문 ${(room.doors?.length || 0) + 1}`,
+      gridX: gx,
+      gridY: gy,
+      side,
     };
     patchRoom({ doors: [...(room.doors || []), nextDoor] });
   };
@@ -137,7 +166,7 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
               className="px-2 py-1 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 font-medium flex items-center gap-1 cursor-pointer"
             >
               <Maximize2 className="w-3 h-3" />
-              10×10 방 에디터 열기
+              11×11 방 에디터 열기
             </button>
           )}
         </div>
@@ -416,7 +445,7 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
         <div className="flex items-center justify-between">
           <span className="font-semibold text-[#1f2328] flex items-center gap-1.5">
             <DoorOpen className="w-3.5 h-3.5 text-purple-600" />
-            문 위치 ({room.doors?.length || 0})
+            문 위치 ({room.doors?.length || 0}) · 11×11 클릭 배치
           </span>
           <button
             type="button"
@@ -426,6 +455,41 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
             <Plus className="w-3 h-3" />문 추가
           </button>
         </div>
+
+        {/* Clickable 11x11 Mini Door Grid */}
+        <div
+          style={{
+            gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
+            gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
+          }}
+          className="w-full max-w-[220px] aspect-square mx-auto grid border border-[#cbd5e1] rounded-md bg-white overflow-hidden"
+        >
+          {Array.from({ length: 121 }).map((_, idx) => {
+            const gx = idx % 11;
+            const gy = Math.floor(idx / 11);
+            const doorHere = (room.doors || []).find((d) => d.gridX === gx && d.gridY === gy);
+            return (
+              <button
+                key={`${gx}-${gy}`}
+                type="button"
+                onClick={() => toggleDoorAtCell(gx, gy)}
+                className={`border border-[#f1f5f9] flex items-center justify-center cursor-pointer transition-colors ${
+                  doorHere
+                    ? 'bg-purple-200 hover:bg-rose-200'
+                    : 'hover:bg-purple-100'
+                }`}
+                title={
+                  doorHere
+                    ? `${doorHere.label} (${gx},${gy}) · 클릭하여 삭제`
+                    : `(${gx},${gy}) 클릭하여 문 추가`
+                }
+              >
+                {doorHere && <span className="w-2 h-2 rounded-full bg-purple-700 block" />}
+              </button>
+            );
+          })}
+        </div>
+
         <div className="space-y-1.5">
           {(room.doors || []).map((door) => (
             <div

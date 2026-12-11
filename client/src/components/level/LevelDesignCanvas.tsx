@@ -43,6 +43,7 @@ import {
 } from '../../lib/api';
 import type {
   AnnotationBox,
+  DoorSide,
   EntityType,
   LevelMapNode,
   LevelMapRecord,
@@ -56,8 +57,9 @@ import { ImageLightboxModal } from '../common/ImageLightboxModal';
 import { MentionEditor } from '../editor/MentionEditor';
 import { MentionText } from '../editor/MentionText';
 
-const CARD_SIZE = 240;
+const ROOM_GRID_SIZE = 11;
 const GRID_STEP = 24;
+const CARD_SIZE = ROOM_GRID_SIZE * GRID_STEP; // 264px -> 11x11 exact 24px cells
 const NOTE_COLORS = ['#fef9c3', '#dbeafe', '#dcfce7', '#fce7f3', '#f3e8ff'];
 
 interface LevelDesignCanvasProps {
@@ -86,11 +88,23 @@ interface WireDropMenuState {
   screenY: number;
 }
 
+function inferWallSide11(gridX: number, gridY: number): DoorSide {
+  const distTop = gridY;
+  const distBottom = ROOM_GRID_SIZE - 1 - gridY;
+  const distLeft = gridX;
+  const distRight = ROOM_GRID_SIZE - 1 - gridX;
+  const min = Math.min(distTop, distBottom, distLeft, distRight);
+  if (min === distTop) return 'top';
+  if (min === distRight) return 'right';
+  if (min === distBottom) return 'bottom';
+  return 'left';
+}
+
 function getDoorPortCoords(
   node: LevelMapNode,
   door: RoomDoor
 ): { x: number; y: number; nx: number; ny: number } {
-  const clamp = (v: number) => Math.max(0.05, Math.min(0.95, (v + 0.5) / 10));
+  const clamp = (v: number) => Math.max(0.04, Math.min(0.96, (v + 0.5) / ROOM_GRID_SIZE));
   if (door.side === 'top') {
     return { x: node.x + CARD_SIZE * clamp(door.gridX), y: node.y, nx: 0, ny: -1 };
   }
@@ -475,6 +489,40 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     const cur = mapRef.current;
     updateLevelMap({ ...cur, edges: cur.edges.filter((e) => e.id !== edgeId) });
     if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+  };
+
+  const toggleDoorAtCell = (room: RoomRecord, nodeId: string, gx: number, gy: number) => {
+    const existing = (room.doors || []).find((d) => d.gridX === gx && d.gridY === gy);
+    if (existing) {
+      upsertRoom({
+        ...room,
+        doors: (room.doors || []).filter((d) => d.id !== existing.id),
+      });
+      const cur = mapRef.current;
+      const filteredEdges = cur.edges.filter(
+        (ed) =>
+          !(
+            (ed.sourceNodeId === nodeId && ed.sourceDoorId === existing.id) ||
+            (ed.targetNodeId === nodeId && ed.targetDoorId === existing.id)
+          )
+      );
+      if (filteredEdges.length !== cur.edges.length) {
+        updateLevelMap({ ...cur, edges: filteredEdges });
+      }
+      return;
+    }
+
+    const nextDoor: RoomDoor = {
+      id: `door-${uuidv4().slice(0, 8)}`,
+      label: `문 ${(room.doors?.length || 0) + 1}`,
+      gridX: gx,
+      gridY: gy,
+      side: inferWallSide11(gx, gy),
+    };
+    upsertRoom({
+      ...room,
+      doors: [...(room.doors || []), nextDoor],
+    });
   };
 
   const updateAnnotation = (annId: string, patch: Partial<AnnotationBox>) => {
@@ -1619,6 +1667,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                   });
                 }}
                 onDoubleClick={(e) => {
+                  if ((e.target as HTMLElement).closest('[data-grid-cell]')) return;
                   e.stopPropagation();
                   onOpenRoomEditor(room.id);
                 }}
@@ -1645,7 +1694,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                         onOpenRoomEditor(room.id);
                       }}
                       className="p-1 rounded hover:bg-purple-100 text-purple-700 cursor-pointer"
-                      title="10×10 단순 방 에디터 열기"
+                      title="11×11 단순 방 에디터 열기"
                     >
                       <Maximize2 className="w-3 h-3" />
                     </button>
@@ -1665,25 +1714,45 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                 </div>
 
                 {roomViewMode === 'grid' ? (
-                  /* 10x10 Mini Grid Mode */
+                  /* 11x11 Mini Grid Mode with Click-to-Place Doors */
                   <div className="flex-1 relative p-1.5 flex flex-col overflow-hidden bg-[#fcfcfd] rounded-b-[10px]">
-                    <div className="flex-1 relative border border-[#cbd5e1] rounded bg-white grid grid-cols-10 grid-rows-10 overflow-hidden">
-                      {Array.from({ length: 100 }).map((_, idx) => {
-                        const gx = idx % 10;
-                        const gy = Math.floor(idx / 10);
+                    <div
+                      style={{
+                        gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
+                        gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
+                      }}
+                      className="flex-1 relative border border-[#cbd5e1] rounded bg-white grid overflow-hidden"
+                    >
+                      {Array.from({ length: ROOM_GRID_SIZE * ROOM_GRID_SIZE }).map((_, idx) => {
+                        const gx = idx % ROOM_GRID_SIZE;
+                        const gy = Math.floor(idx / ROOM_GRID_SIZE);
                         const doorHere = (room.doors || []).find(
                           (d) => d.gridX === gx && d.gridY === gy
                         );
                         return (
                           <div
                             key={`${gx}-${gy}`}
-                            className={`border border-[#f1f5f9] flex items-center justify-center ${
-                              doorHere ? 'bg-purple-200/90' : ''
+                            data-grid-cell="true"
+                            onPointerDown={(e) => {
+                              if (e.button === 0) e.stopPropagation();
+                            }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleDoorAtCell(room, node.id, gx, gy);
+                            }}
+                            className={`border border-[#f1f5f9] flex items-center justify-center cursor-pointer transition-colors ${
+                              doorHere
+                                ? 'bg-purple-200/90 hover:bg-rose-200'
+                                : 'hover:bg-purple-100/70'
                             }`}
-                            title={doorHere ? doorHere.label : undefined}
+                            title={
+                              doorHere
+                                ? `${doorHere.label} (${gx},${gy}) · 클릭하여 문 삭제`
+                                : `(${gx},${gy}) 클릭하여 문 추가`
+                            }
                           >
                             {doorHere && (
-                              <span className="w-2 h-2 rounded-full bg-purple-700 block" />
+                              <span className="w-2 h-2 rounded-full bg-purple-700 block pointer-events-none" />
                             )}
                           </div>
                         );
@@ -2652,7 +2721,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                   className="w-full px-3 py-1.5 text-left hover:bg-purple-50 flex items-center gap-2 cursor-pointer"
                 >
                   <Maximize2 className="w-3.5 h-3.5 text-purple-600" />
-                  10×10 방 에디터 열기
+                  11×11 방 에디터 열기
                 </button>
                 <button
                   type="button"
@@ -2666,8 +2735,8 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                           {
                             id: `door-${uuidv4().slice(0, 8)}`,
                             label: `문 ${(rm.doors?.length || 0) + 1}`,
-                            gridX: 9,
-                            gridY: 4,
+                            gridX: 10,
+                            gridY: 5,
                             side: 'right',
                           },
                         ],
