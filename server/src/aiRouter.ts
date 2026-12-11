@@ -68,6 +68,11 @@ aiRouter.post('/codex/browser-login/callback', requireAuth, async (req: Authenti
 });
 
 aiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+
   try {
     const prompt = String(req.body?.prompt || '').trim();
     if (!prompt) {
@@ -85,17 +90,24 @@ aiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res: Respo
       outputMode: 'text',
       actorLabel,
       sourceTag: 'ai-chat',
+      signal: ac.signal,
     });
 
-    res.json(result);
+    if (!res.writableEnded) res.json(result);
   } catch (err) {
-    res.status(500).json({
+    if (res.writableEnded) return;
+    res.status(ac.signal.aborted ? 499 : 500).json({
       error: err instanceof Error ? err.message : 'AI 챗봇 실행 중 오류가 발생했습니다.',
     });
   }
 });
 
 aiRouter.post('/pipeline/run-node', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+
   try {
     const prompt = String(req.body?.prompt || '').trim();
     const upstreamInputs = Array.isArray(req.body?.upstreamInputs) ? req.body.upstreamInputs : [];
@@ -116,11 +128,13 @@ aiRouter.post('/pipeline/run-node', requireAuth, async (req: AuthenticatedReques
       outputMode,
       actorLabel,
       sourceTag: 'ai-pipeline',
+      signal: ac.signal,
     });
 
-    res.json(result);
+    if (!res.writableEnded) res.json(result);
   } catch (err) {
-    res.status(500).json({
+    if (res.writableEnded) return;
+    res.status(ac.signal.aborted ? 499 : 500).json({
       error: err instanceof Error ? err.message : 'AI 파이프라인 노드 실행 중 오류가 발생했습니다.',
     });
   }

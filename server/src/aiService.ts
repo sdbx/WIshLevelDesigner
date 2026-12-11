@@ -108,8 +108,24 @@ export function updateAiSettings(patch: {
 function runCodexProcess(
   args: string[],
   stdinText?: string,
-  timeoutMs = 120000
-): Promise<{ code: number | null; stdout: string; stderr: string; notInstalled?: boolean }> {
+  timeoutMs = 120000,
+  signal?: AbortSignal
+): Promise<{
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  notInstalled?: boolean;
+  aborted?: boolean;
+}> {
+  if (signal?.aborted) {
+    return Promise.resolve({
+      code: -1,
+      stdout: '',
+      stderr: '사용자에 의해 실행이 중단되었습니다.',
+      aborted: true,
+    });
+  }
+
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -124,10 +140,35 @@ function runCodexProcess(
       stdio: ['pipe', 'pipe', 'pipe'],
     });
 
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      try {
+        proc.kill('SIGTERM');
+      } catch {}
+      resolve({
+        code: -1,
+        stdout,
+        stderr: '사용자에 의해 실행이 중단되었습니다.',
+        aborted: true,
+      });
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     const timer = setTimeout(() => {
       if (!settled) {
         settled = true;
-        proc.kill('SIGTERM');
+        cleanup();
+        try {
+          proc.kill('SIGTERM');
+        } catch {}
         resolve({ code: -1, stdout, stderr: `${stderr}\nTimeout after ${timeoutMs}ms` });
       }
     }, timeoutMs);
@@ -142,7 +183,7 @@ function runCodexProcess(
     proc.on('error', (err: NodeJS.ErrnoException) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       const isMissing = err.code === 'ENOENT';
       resolve({ code: -1, stdout, stderr: err.message, notInstalled: isMissing });
     });
@@ -150,7 +191,7 @@ function runCodexProcess(
     proc.on('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       const combined = `${stdout}\n${stderr}`.toLowerCase();
       const notFound =
         code !== 0 &&
@@ -765,6 +806,131 @@ function executeWorkspaceTool(
     return { ok: true, summary: `레벨맵 수정: ${id}`, result: next };
   }
 
+  if (toolName === 'create_image_asset') {
+    const rawSvg = String(args.svg || '');
+    if (!rawSvg.includes('<svg')) {
+      return { ok: false, summary: 'SVG 형식이 올바르지 않음', result: { error: 'svg field must contain <svg>...</svg>' } };
+    }
+    const svgClean = rawSvg.slice(rawSvg.indexOf('<svg'), rawSvg.lastIndexOf('</svg>') + 6);
+    const filename = `ai-${uuidv4().slice(0, 10)}.svg`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), svgClean, 'utf-8');
+    const url = `/uploads/${filename}`;
+
+    const attachTo = args.attachTo as { type?: string; id?: string } | undefined;
+    if (attachTo?.type && attachTo?.id) {
+      const targetType = attachTo.type;
+      const targetId = attachTo.id;
+      if (targetType === 'item') {
+        const itemsMap = doc.getMap('items');
+        const item = itemsMap.get(targetId) as Record<string, unknown> | undefined;
+        if (!item) {
+          return { ok: false, summary: `아이템 ${targetId} 없음 (이미지 ${url} 저장됨)`, result: { url, error: 'Item not found' } };
+        }
+        ensureBackup(`아이템 이미지 첨부 ${item.name || targetId}`);
+        const prevImages = Array.isArray(item.images) ? item.images : [];
+        doc.transact(() => itemsMap.set(targetId, { ...item, images: [...prevImages, url] }), 'ai-tool');
+        return { ok: true, summary: `이미지 생성 및 아이템(${item.name || targetId})에 등록: ${url}`, result: { url, attachedTo: attachTo } };
+      }
+      if (targetType === 'room') {
+        const roomsMap = doc.getMap('rooms');
+        const room = roomsMap.get(targetId) as Record<string, unknown> | undefined;
+        if (!room) {
+          return { ok: false, summary: `방 ${targetId} 없음 (이미지 ${url} 저장됨)`, result: { url, error: 'Room not found' } };
+        }
+        ensureBackup(`방 이미지 첨부 ${room.name || targetId}`);
+        const prevImages = Array.isArray(room.images) ? room.images : [];
+        doc.transact(() => roomsMap.set(targetId, { ...room, images: [...prevImages, url] }), 'ai-tool');
+        return { ok: true, summary: `이미지 생성 및 방(${room.name || targetId})에 등록: ${url}`, result: { url, attachedTo: attachTo } };
+      }
+      if (targetType === 'idea') {
+        const docsMap = doc.getMap('ideaDocs');
+        const idea = (docsMap.get(targetId) as { id: string; content: string } | undefined) || {
+          id: targetId,
+          content: '',
+        };
+        ensureBackup(`문서 이미지 첨부 ${targetId}`);
+        const nextContent = `${idea.content}\n<img src="${url}" />`;
+        doc.transact(() => docsMap.set(targetId, { id: targetId, content: nextContent }), 'ai-tool');
+        return { ok: true, summary: `이미지 생성 및 문서(${targetId})에 삽입: ${url}`, result: { url, attachedTo: attachTo } };
+      }
+    }
+
+    return { ok: true, summary: `이미지 생성됨: ${url}`, result: { url } };
+  }
+
+  if (toolName === 'create_folder') {
+    const id = `file-folder-${uuidv4().slice(0, 8)}`;
+    const name = String(args.name || '새 폴더');
+    const parentId = args.parentId ? String(args.parentId) : null;
+    ensureBackup(`폴더 생성 ${name}`);
+    const filesMap = doc.getMap('files');
+    doc.transact(() => {
+      filesMap.set(id, {
+        id,
+        parentId,
+        name,
+        type: 'folder',
+        order: filesMap.size,
+        createdAt: new Date().toISOString(),
+      });
+    }, 'ai-tool');
+    return { ok: true, summary: `폴더 생성: ${name} (${id})`, result: { id, name } };
+  }
+
+  if (toolName === 'create_level_map') {
+    const id = `file-levelmap-${uuidv4().slice(0, 8)}`;
+    const name = String(args.name || '새 레벨디자인 맵');
+    const parentId = args.parentId ? String(args.parentId) : null;
+    ensureBackup(`레벨맵 생성 ${name}`);
+    const filesMap = doc.getMap('files');
+    const mapsMap = doc.getMap('levelMaps');
+    const mapData = {
+      id,
+      nodes: Array.isArray(args.nodes) ? args.nodes : [],
+      edges: Array.isArray(args.edges) ? args.edges : [],
+      annotations: Array.isArray(args.annotations) ? args.annotations : [],
+    };
+    doc.transact(() => {
+      filesMap.set(id, {
+        id,
+        parentId,
+        name,
+        type: 'levelmap',
+        order: filesMap.size,
+        createdAt: new Date().toISOString(),
+      });
+      mapsMap.set(id, mapData);
+    }, 'ai-tool');
+    return { ok: true, summary: `레벨맵 생성: ${name} (${id})`, result: { id, name } };
+  }
+
+  if (toolName === 'delete_file') {
+    const id = String(args.id || '');
+    ensureBackup(`파일/폴더 삭제 ${id}`);
+    doc.transact(() => {
+      const filesMap = doc.getMap('files');
+      const allFiles = Array.from(filesMap.values()) as Array<{ id: string; parentId: string | null }>;
+      const toDelete = new Set<string>([id]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const f of allFiles) {
+          if (f.parentId && toDelete.has(f.parentId) && !toDelete.has(f.id)) {
+            toDelete.add(f.id);
+            changed = true;
+          }
+        }
+      }
+      for (const delId of toDelete) {
+        filesMap.delete(delId);
+        doc.getMap('ideaDocs').delete(delId);
+        doc.getMap('levelMaps').delete(delId);
+        doc.getMap('pipelines').delete(delId);
+      }
+    }, 'ai-tool');
+    return { ok: true, summary: `파일/폴더 삭제: ${id}`, result: { deleted: id } };
+  }
+
   return { ok: false, summary: `알 수 없는 툴: ${toolName}`, result: { error: 'Unknown tool' } };
 }
 
@@ -815,7 +981,11 @@ function tryExtractJsonEnvelope(rawText: string): {
   }
 }
 
-async function invokeModelRaw(promptText: string, allowWebSearch: boolean): Promise<string> {
+async function invokeModelRaw(
+  promptText: string,
+  allowWebSearch: boolean,
+  signal?: AbortSignal
+): Promise<string> {
   const settings = getAiSettings();
 
   if (settings.authMode === 'apikey') {
@@ -838,6 +1008,7 @@ async function invokeModelRaw(promptText: string, allowWebSearch: boolean): Prom
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(body),
+      signal,
     });
     const data = (await res.json()) as {
       output_text?: string;
@@ -857,7 +1028,7 @@ async function invokeModelRaw(promptText: string, allowWebSearch: boolean): Prom
     return parts.join('\n').trim();
   }
 
-  // Codex subscription CLI mode
+  // Codex subscription CLI mode (web search is handled by workspace tool web_search)
   const args = [
     'exec',
     '--json',
@@ -868,13 +1039,13 @@ async function invokeModelRaw(promptText: string, allowWebSearch: boolean): Prom
     `model="${settings.model}"`,
     '--config',
     `model_reasoning_effort="${settings.reasoningEffort}"`,
+    '-',
   ];
-  if (allowWebSearch) {
-    args.push('--search');
-  }
-  args.push('-');
 
-  const res = await runCodexProcess(args, promptText, 180000);
+  const res = await runCodexProcess(args, promptText, 180000, signal);
+  if (res.aborted) {
+    throw new Error('사용자에 의해 실행이 중단되었습니다.');
+  }
   if (res.notInstalled) {
     throw new Error(
       '서버에 @openai/codex CLI가 설치되어 있지 않습니다. Docker 이미지로 실행하거나 AI 설정에서 API 키 모드를 사용하세요.'
@@ -883,7 +1054,7 @@ async function invokeModelRaw(promptText: string, allowWebSearch: boolean): Prom
   if (res.code !== 0) {
     const msg = stripAnsi(`${res.stderr}\n${res.stdout}`).trim();
     if (msg.toLowerCase().includes('login') || msg.toLowerCase().includes('auth')) {
-      throw new Error(`Codex 로그인이 필요합니다. 상단 [AI 설정]에서 Device Auth 로그인을 완료해주세요.\n(${msg})`);
+      throw new Error(`Codex 로그인이 필요합니다. 상단 [AI 설정]에서 로그인을 완료해주세요.\n(${msg})`);
     }
     throw new Error(msg || `Codex 실행 오류 (exit ${res.code})`);
   }
@@ -901,6 +1072,7 @@ export async function runAiAgent(params: {
   outputMode?: 'text' | 'image';
   actorLabel: string;
   sourceTag: 'ai-chat' | 'ai-pipeline';
+  signal?: AbortSignal;
 }): Promise<{
   text: string;
   imageUrl?: string;
@@ -919,7 +1091,7 @@ export async function runAiAgent(params: {
   const systemGuide = [
     '당신은 게임 레벨 디자인 기획 시스템 WishWalk의 AI 어시스턴트입니다.',
     'WishWalk는 아이템 DB, 속성 DB, 행위 DB, 방 DB, 레벨디자인 맵, 아이디어 문서로 구성됩니다.',
-    '한국어로 명확하고 실용적으로 답변하세요.',
+    '한국어로 명확하고 실용적으로 답변하세요. 사람이 UI에서 할 수 있는 모든 조회·생성·수정·이미지 첨부 작업을 툴 호출로 직접 수행하세요.',
     '',
     '사용 가능한 워크스페이스 툴:',
     '- list_workspace_summary(): 전체 DB 및 파일 이름/ID 요약 조회',
@@ -932,17 +1104,21 @@ export async function runAiAgent(params: {
       : '- (외부 검색 비활성화됨)',
     params.allowDbWrite
       ? [
-          '- upsert_item({ id?, name, value?, description?, attributes? }): 아이템 생성/수정',
+          '- upsert_item({ id?, name, value?, description?, attributes?, images? }): 아이템 생성/수정 (images는 ["/uploads/..."] 배열)',
           '- delete_item({ id })',
           '- upsert_attribute({ id?, name, type: "tag"|"number"|"text", color?, description? }): 속성 생성/수정',
           '- delete_attribute({ id })',
           '- upsert_action({ id?, name, category?, description? }): 행위 생성/수정',
           '- delete_action({ id })',
-          '- upsert_room({ id?, name, description?, itemIds?, solutions?, doors?, annotations? }): 방 생성/수정',
+          '- upsert_room({ id?, name, description?, itemIds?, solutions?, doors?, annotations?, images? }): 방 생성/수정',
           '- delete_room({ id })',
-          '- create_idea_doc({ name, content, parentId? }): 새 아이디어 문서 생성 (HTML 또는 마크다운)',
-          '- update_idea_doc({ id, name?, content }): 기존 아이디어 문서 수정',
+          '- create_image_asset({ title?, svg, attachTo?: { type: "item"|"room"|"idea", id: "..." } }): 고품질 SVG 일러스트/다이어그램을 생성해 이미지 파일로 저장하고, attachTo를 지정하면 해당 아이템/방/문서에 즉시 등록합니다. 예시 사진이나 일러스트를 만들어 등록해달라는 요청에 반드시 이 툴을 사용하세요.',
+          '- create_folder({ name, parentId? }): 탐색기 폴더 생성',
+          '- create_level_map({ name, parentId?, nodes?, edges?, annotations? }): 새 레벨디자인 맵 생성',
+          '- create_idea_doc({ name, content, parentId? }): 새 아이디어 문서 생성 (마크다운 문법 #, ##, **, 표 | col |, 목록, [[type:id]] 멘션 지원)',
+          '- update_idea_doc({ id, name?, content }): 기존 아이디어 문서 수정 (마크다운 또는 HTML 지원)',
           '- update_level_map({ id, nodes?, edges?, annotations? }): 레벨디자인 맵 수정',
+          '- delete_file({ id }): 탐색기 파일/폴더 삭제',
         ].join('\n')
       : '- (DB/문서 수정 권한이 비활성화되어 있으므로 조회만 가능)',
     '',
@@ -951,13 +1127,16 @@ export async function runAiAgent(params: {
     '{"type":"tool_calls","calls":[{"name":"툴이름","args":{...}}]}',
     '2) 최종 답변을 반환할 때:',
     params.outputMode === 'image'
-      ? '{"type":"final","answer":"이미지 설명","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"800\\" height=\\"520\\" viewBox=\\"0 0 800 520\\">...</svg>"} (시각적 다이어그램/레벨 구조도/콘셉트 도식을 깔끔한 SVG로 작성하세요)'
-      : '{"type":"final","answer":"최종 답변 내용 (필요 시 마크다운 사용)"}',
+      ? '{"type":"final","answer":"이미지 설명","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"800\\" height=\\"520\\" viewBox=\\"0 0 800 520\\">...</svg>"} (시각적 다이어그램/레벨 구조도/콘셉트 일러스트를 깔끔한 SVG로 작성하세요)'
+      : '{"type":"final","answer":"최종 답변 내용 (필요 시 마크다운 및 [[item:id]] 등 멘션 토큰 사용)"}',
   ].join('\n');
 
   const scratchTurns: string[] = [];
 
   for (let turn = 0; turn < 6; turn++) {
+    if (params.signal?.aborted) {
+      throw new Error('사용자에 의해 실행이 중단되었습니다.');
+    }
     const promptParts = [
       systemGuide,
       '',
@@ -989,7 +1168,11 @@ export async function runAiAgent(params: {
       promptParts.push('', '위 툴 결과를 바탕으로 추가 툴 호출이 필요하면 tool_calls JSON을, 충분하면 final JSON을 출력하세요.');
     }
 
-    const rawResponse = await invokeModelRaw(promptParts.join('\n'), params.allowWebSearch);
+    const rawResponse = await invokeModelRaw(
+      promptParts.join('\n'),
+      params.allowWebSearch,
+      params.signal
+    );
     const envelope = tryExtractJsonEnvelope(rawResponse);
 
     if (envelope?.type === 'tool_calls' && Array.isArray(envelope.calls) && envelope.calls.length > 0) {

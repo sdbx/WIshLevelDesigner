@@ -13,6 +13,7 @@ interface MentionEditorProps {
   className?: string;
   onSelectEntity?: (type: EntityType, id: string) => void;
   onPasteImage?: (file: File) => Promise<void> | void;
+  onSubmitOnEnter?: () => void;
   compact?: boolean;
 }
 
@@ -53,6 +54,7 @@ export const MentionEditor: React.FC<MentionEditorProps> = ({
   className = '',
   onSelectEntity,
   onPasteImage,
+  onSubmitOnEnter,
   compact = false,
 }) => {
   const {
@@ -76,6 +78,7 @@ export const MentionEditor: React.FC<MentionEditorProps> = ({
     rawQuery: string;
     top: number;
     left: number;
+    openUpwards: boolean;
     textNode: Text;
     slashOffset: number;
     caretOffset: number;
@@ -289,14 +292,16 @@ export const MentionEditor: React.FC<MentionEditorProps> = ({
 
     const rect = range.getBoundingClientRect();
     const editorRect = editorRef.current.getBoundingClientRect();
+    const openUpwards = editorRect.bottom + 260 > window.innerHeight;
     const top = (rect.bottom || editorRect.top + 24) - editorRect.top + 4;
-    const left = Math.max(0, Math.min((rect.left || editorRect.left) - editorRect.left, 240));
+    const left = Math.max(0, Math.min((rect.left || editorRect.left) - editorRect.left, 120));
 
     setSlashState({
       open: true,
       rawQuery,
       top,
       left,
+      openUpwards,
       textNode,
       slashOffset: slashIdx,
       caretOffset: offset,
@@ -429,6 +434,16 @@ export const MentionEditor: React.FC<MentionEditorProps> = ({
         return;
       }
     }
+
+    if (
+      e.key === 'Enter' &&
+      !e.shiftKey &&
+      !isComposingRef.current &&
+      onSubmitOnEnter
+    ) {
+      e.preventDefault();
+      onSubmitOnEnter();
+    }
   };
 
   const handlePaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -502,7 +517,11 @@ export const MentionEditor: React.FC<MentionEditorProps> = ({
 
       {slashState?.open && (
         <div
-          style={{ top: slashState.top, left: slashState.left }}
+          style={
+            slashState.openUpwards
+              ? { bottom: '100%', marginBottom: 6, left: slashState.left }
+              : { top: slashState.top, left: slashState.left }
+          }
           className="absolute z-50 w-72 max-h-64 overflow-y-auto bg-white border border-[#d0d7de] rounded-lg shadow-lg py-1.5"
           onMouseDown={(e) => e.preventDefault()}
         >

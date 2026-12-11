@@ -15,6 +15,7 @@ import {
   RotateCcw,
   Scan,
   SkipForward,
+  Square,
   Trash2,
   Wrench,
   X,
@@ -40,6 +41,20 @@ interface AiPipelineCanvasProps {
   pageContext: Record<string, unknown> | null;
   onInspect: (type: EntityType, id: string) => void;
   onOpenIdeaDoc: (docId: string, name: string) => void;
+}
+
+type PipelineContextMenu =
+  | { kind: 'canvas'; canvasX: number; canvasY: number; screenX: number; screenY: number }
+  | { kind: 'node'; nodeId: string; nodeType: PipelineNodeType; screenX: number; screenY: number }
+  | { kind: 'edge'; edgeId: string; screenX: number; screenY: number };
+
+interface WireDropMenuState {
+  sourceNodeId: string;
+  fromSide: 'in' | 'out';
+  canvasX: number;
+  canvasY: number;
+  screenX: number;
+  screenY: number;
 }
 
 export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
@@ -80,25 +95,45 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   const [copiedNodeId, setCopiedNodeId] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [dbPickVal, setDbPickVal] = useState('');
+  const [contextMenu, setContextMenu] = useState<PipelineContextMenu | null>(null);
+  const [wireDropMenu, setWireDropMenu] = useState<WireDropMenuState | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const runCancelledRef = useRef(false);
 
   const [dragState, setDragState] = useState<
-    | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
+    | {
+        kind: 'pan';
+        isRightClick: boolean;
+        startX: number;
+        startY: number;
+        origPanX: number;
+        origPanY: number;
+        rightTarget?: PipelineContextMenu;
+      }
     | { kind: 'node'; nodeId: string; startX: number; startY: number; origX: number; origY: number }
-    | { kind: 'wire'; sourceNodeId: string; startX: number; startY: number; curX: number; curY: number }
+    | {
+        kind: 'wire';
+        sourceNodeId: string;
+        fromSide: 'in' | 'out';
+        startX: number;
+        startY: number;
+        curX: number;
+        curY: number;
+      }
     | null
   >(null);
 
-  // Latest pipeline ref to avoid stale closures during multi-step runs
   const pipelineRef = useRef(pipeline);
   pipelineRef.current = pipeline;
 
   const snap = (v: number) => Math.round(v / GRID_STEP) * GRID_STEP;
+  const isAnyRunning = Object.values(runningNodeIds).some(Boolean);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const handleWheel = (e: WheelEvent) => {
-      // Allow scrolling inside textareas / mention editors without zooming canvas
       if ((e.target as HTMLElement).closest('.mention-editor-content, textarea, select')) {
         return;
       }
@@ -153,35 +188,112 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     });
   }, [pipeline.nodes]);
 
-  const addNode = (type: PipelineNodeType, initialTitle?: string, initialContent?: string) => {
-    const rect = containerRef.current?.getBoundingClientRect();
-    const offset = (pipeline.nodes.length % 5) * 24;
-    const cx = rect ? (rect.width / 2 - pan.x) / zoom - 150 + offset : 120 + offset;
-    const cy = rect ? (rect.height / 2 - pan.y) / zoom - 100 + offset : 120 + offset;
-
+  const createNodeObject = (
+    type: PipelineNodeType,
+    x: number,
+    y: number,
+    initialTitle?: string,
+    initialContent?: string
+  ): PipelineNode => {
+    const cur = pipelineRef.current;
     const defaults: Record<PipelineNodeType, { title: string; width: number }> = {
       text: { title: '텍스트 / DB 입력', width: 288 },
-      ai: { title: `AI 프롬프트 ${pipeline.nodes.filter((n) => n.type === 'ai').length + 1}`, width: 336 },
+      ai: {
+        title: `AI 프롬프트 ${cur.nodes.filter((n) => n.type === 'ai').length + 1}`,
+        width: 336,
+      },
       'output-text': { title: '텍스트 출력', width: 312 },
       'output-image': { title: '이미지 출력', width: 312 },
     };
 
-    const node: PipelineNode = {
+    return {
       id: `pnode-${uuidv4().slice(0, 8)}`,
       type,
       title: initialTitle || defaults[type].title,
-      x: snap(cx),
-      y: snap(cy),
+      x: snap(x),
+      y: snap(y),
       width: defaults[type].width,
       content: initialContent || '',
       allowDbWrite: type === 'ai',
       allowWebSearch: false,
     };
+  };
+
+  const addNode = (
+    type: PipelineNodeType,
+    initialTitle?: string,
+    initialContent?: string,
+    atPos?: { x: number; y: number }
+  ) => {
+    const cur = pipelineRef.current;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const offset = (cur.nodes.length % 5) * 24;
+    const cx = atPos
+      ? atPos.x
+      : rect
+        ? (rect.width / 2 - pan.x) / zoom - 150 + offset
+        : 120 + offset;
+    const cy = atPos
+      ? atPos.y
+      : rect
+        ? (rect.height / 2 - pan.y) / zoom - 100 + offset
+        : 120 + offset;
+
+    const node = createNodeObject(type, cx, cy, initialTitle, initialContent);
+    updatePipeline({
+      ...cur,
+      nodes: [...cur.nodes, node],
+    });
+  };
+
+  const addNodeFromWireDrop = (type: PipelineNodeType) => {
+    if (!wireDropMenu) return;
+    const cur = pipelineRef.current;
+    const widthGuess = type === 'ai' ? 336 : type === 'text' ? 288 : 312;
+    const nx =
+      wireDropMenu.fromSide === 'out'
+        ? wireDropMenu.canvasX
+        : wireDropMenu.canvasX - widthGuess;
+    const ny = wireDropMenu.canvasY - 36;
+    const newNode = createNodeObject(type, nx, ny);
+
+    const newEdge: PipelineEdge =
+      wireDropMenu.fromSide === 'out'
+        ? {
+            id: `pedge-${uuidv4().slice(0, 8)}`,
+            sourceNodeId: wireDropMenu.sourceNodeId,
+            targetNodeId: newNode.id,
+          }
+        : {
+            id: `pedge-${uuidv4().slice(0, 8)}`,
+            sourceNodeId: newNode.id,
+            targetNodeId: wireDropMenu.sourceNodeId,
+          };
 
     updatePipeline({
-      ...pipeline,
-      nodes: [...pipeline.nodes, node],
+      ...cur,
+      nodes: [...cur.nodes, newNode],
+      edges: [...cur.edges, newEdge],
     });
+    setWireDropMenu(null);
+  };
+
+  const duplicateNode = (nodeId: string) => {
+    const cur = pipelineRef.current;
+    const orig = cur.nodes.find((n) => n.id === nodeId);
+    if (!orig) return;
+    const copy: PipelineNode = {
+      ...orig,
+      id: `pnode-${uuidv4().slice(0, 8)}`,
+      title: `${orig.title} (복사)`,
+      x: snap(orig.x + 48),
+      y: snap(orig.y + 48),
+      cachedOutput: undefined,
+      cachedImageUrl: undefined,
+      cachedAt: undefined,
+      lastToolLogs: undefined,
+    };
+    updatePipeline({ ...cur, nodes: [...cur.nodes, copy] });
   };
 
   const handlePickDbEntity = (rawVal: string) => {
@@ -261,32 +373,51 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     };
   };
 
-  const completeWire = (targetNodeId: string) => {
+  const completeWireToPort = (targetNodeId: string, targetSide: 'in' | 'out') => {
     if (!dragState || dragState.kind !== 'wire') return;
-    if (dragState.sourceNodeId === targetNodeId) {
+    if (dragState.sourceNodeId === targetNodeId || dragState.fromSide === targetSide) {
       setDragState(null);
       return;
     }
+
+    const sourceNodeId =
+      dragState.fromSide === 'out' ? dragState.sourceNodeId : targetNodeId;
+    const dstNodeId =
+      dragState.fromSide === 'out' ? targetNodeId : dragState.sourceNodeId;
+
     const cur = pipelineRef.current;
     const exists = cur.edges.some(
-      (e) => e.sourceNodeId === dragState.sourceNodeId && e.targetNodeId === targetNodeId
+      (e) => e.sourceNodeId === sourceNodeId && e.targetNodeId === dstNodeId
     );
     if (!exists) {
-      const nextEdge: PipelineEdge = {
-        id: `pedge-${uuidv4().slice(0, 8)}`,
-        sourceNodeId: dragState.sourceNodeId,
-        targetNodeId,
-      };
-      updatePipeline({ ...cur, edges: [...cur.edges, nextEdge] });
+      updatePipeline({
+        ...cur,
+        edges: [
+          ...cur.edges,
+          {
+            id: `pedge-${uuidv4().slice(0, 8)}`,
+            sourceNodeId,
+            targetNodeId: dstNodeId,
+          },
+        ],
+      });
     }
     setDragState(null);
   };
 
-  // Helper: execute a single node given mutable node state map
+  const handleStopExecution = () => {
+    runCancelledRef.current = true;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunningNodeIds({});
+    setWarningMsg('사용자에 의해 파이프라인 실행이 중단되었습니다.');
+  };
+
   const executeSingleNodeWithState = async (
     node: PipelineNode,
     nodeStateMap: Map<string, PipelineNode>,
-    edges: PipelineEdge[]
+    edges: PipelineEdge[],
+    signal: AbortSignal
   ): Promise<PipelineNode> => {
     const incoming = edges
       .filter((e) => e.targetNodeId === node.id)
@@ -318,7 +449,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       return updated;
     }
 
-    // AI node
     const upstreamInputs = incoming.map((src) => ({
       label: src.title,
       content: src.type === 'text' ? src.content : src.cachedOutput || '',
@@ -331,14 +461,17 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
 
     const wantsImage = downstreamNodes.some((n) => n.type === 'output-image');
 
-    const res = await runAiPipelineNodeApi({
-      prompt: node.content,
-      upstreamInputs,
-      pageContext,
-      allowDbWrite: Boolean(node.allowDbWrite),
-      allowWebSearch: Boolean(node.allowWebSearch),
-      outputMode: wantsImage ? 'image' : 'text',
-    });
+    const res = await runAiPipelineNodeApi(
+      {
+        prompt: node.content,
+        upstreamInputs,
+        pageContext,
+        allowDbWrite: Boolean(node.allowDbWrite),
+        allowWebSearch: Boolean(node.allowWebSearch),
+        outputMode: wantsImage ? 'image' : 'text',
+      },
+      signal
+    );
 
     const updated: PipelineNode = {
       ...node,
@@ -349,10 +482,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     };
     nodeStateMap.set(node.id, updated);
 
-    // Propagate immediately to connected output-text / output-image nodes
     for (const dst of downstreamNodes) {
       if (dst.type === 'output-text' || dst.type === 'output-image') {
-        await executeSingleNodeWithState(dst, nodeStateMap, edges);
+        await executeSingleNodeWithState(dst, nodeStateMap, edges, signal);
       }
     }
 
@@ -367,7 +499,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     });
   };
 
-  // "이것만 실행": requires all upstream nodes to have cached results
   const handleRunOnlyThis = async (targetNodeId: string) => {
     setWarningMsg(null);
     const cur = pipelineRef.current;
@@ -375,7 +506,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     const target = nodeMap.get(targetNodeId);
     if (!target) return;
 
-    // Find all ancestor nodes and verify cache
     const missingCacheNames: string[] = [];
     const visited = new Set<string>();
     const checkAncestors = (id: string) => {
@@ -403,18 +533,28 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       return;
     }
 
+    runCancelledRef.current = false;
+    const ac = new AbortController();
+    abortRef.current = ac;
     setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: true }));
     try {
-      await executeSingleNodeWithState(target, nodeMap, cur.edges);
+      await executeSingleNodeWithState(target, nodeMap, cur.edges, ac.signal);
       commitNodeStateMap(nodeMap);
     } catch (err) {
-      setWarningMsg(err instanceof Error ? err.message : '노드 실행 중 오류가 발생했습니다.');
+      const isAborted = err instanceof DOMException && err.name === 'AbortError';
+      setWarningMsg(
+        isAborted
+          ? '사용자에 의해 실행이 중단되었습니다.'
+          : err instanceof Error
+            ? err.message
+            : '노드 실행 중 오류가 발생했습니다.'
+      );
     } finally {
+      abortRef.current = null;
       setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: false }));
     }
   };
 
-  // "여기까지 실행": topological execution of all upstream dependencies -> targetNode
   const handleRunUpToHere = async (targetNodeId: string) => {
     setWarningMsg(null);
     const cur = pipelineRef.current;
@@ -448,20 +588,35 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       return;
     }
 
+    runCancelledRef.current = false;
+    const ac = new AbortController();
+    abortRef.current = ac;
+
     try {
       for (const nid of order) {
+        if (runCancelledRef.current || ac.signal.aborted) break;
         const node = nodeMap.get(nid);
         if (!node) continue;
         setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
         try {
-          await executeSingleNodeWithState(node, nodeMap, cur.edges);
+          await executeSingleNodeWithState(node, nodeMap, cur.edges, ac.signal);
           commitNodeStateMap(nodeMap);
         } finally {
           setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
         }
       }
     } catch (err) {
-      setWarningMsg(err instanceof Error ? err.message : '파이프라인 실행 중 오류가 발생했습니다.');
+      const isAborted = err instanceof DOMException && err.name === 'AbortError';
+      setWarningMsg(
+        isAborted
+          ? '사용자에 의해 실행이 중단되었습니다.'
+          : err instanceof Error
+            ? err.message
+            : '파이프라인 실행 중 오류가 발생했습니다.'
+      );
+    } finally {
+      abortRef.current = null;
+      setRunningNodeIds({});
     }
   };
 
@@ -482,20 +637,35 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     };
     for (const n of cur.nodes) dfs(n.id);
 
+    runCancelledRef.current = false;
+    const ac = new AbortController();
+    abortRef.current = ac;
+
     try {
       for (const nid of order) {
+        if (runCancelledRef.current || ac.signal.aborted) break;
         const node = nodeMap.get(nid);
         if (!node) continue;
         setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
         try {
-          await executeSingleNodeWithState(node, nodeMap, cur.edges);
+          await executeSingleNodeWithState(node, nodeMap, cur.edges, ac.signal);
           commitNodeStateMap(nodeMap);
         } finally {
           setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
         }
       }
     } catch (err) {
-      setWarningMsg(err instanceof Error ? err.message : '전체 실행 중 오류가 발생했습니다.');
+      const isAborted = err instanceof DOMException && err.name === 'AbortError';
+      setWarningMsg(
+        isAborted
+          ? '사용자에 의해 실행이 중단되었습니다.'
+          : err instanceof Error
+            ? err.message
+            : '전체 실행 중 오류가 발생했습니다.'
+      );
+    } finally {
+      abortRef.current = null;
+      setRunningNodeIds({});
     }
   };
 
@@ -516,6 +686,22 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     onOpenIdeaDoc(newId, docName);
   };
 
+  const startRightPan = (e: React.PointerEvent, rightTarget: PipelineContextMenu) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu(null);
+    setWireDropMenu(null);
+    setDragState({
+      kind: 'pan',
+      isRightClick: true,
+      startX: e.clientX,
+      startY: e.clientY,
+      origPanX: pan.x,
+      origPanY: pan.y,
+      rightTarget,
+    });
+  };
+
   const nodeMap = useMemo(
     () => new Map(pipeline.nodes.map((n) => [n.id, n])),
     [pipeline.nodes]
@@ -531,6 +717,10 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       onKeyDown={(e) => {
         if (e.key === 'Delete' && selectedEdgeId) {
           removeEdge(selectedEdgeId);
+        }
+        if (e.key === 'Escape') {
+          setContextMenu(null);
+          setWireDropMenu(null);
         }
       }}
     >
@@ -606,14 +796,25 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
             </optgroup>
           </select>
 
-          <button
-            type="button"
-            onClick={handleRunAll}
-            className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
-          >
-            <Play className="w-3.5 h-3.5" />
-            전체 실행
-          </button>
+          {isAnyRunning ? (
+            <button
+              type="button"
+              onClick={handleStopExecution}
+              className="px-2.5 py-1.5 bg-red-600 hover:bg-red-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              실행 중단
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleRunAll}
+              className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5" />
+              전체 실행
+            </button>
+          )}
 
           {selectedEdgeId && (
             <button
@@ -628,6 +829,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 text-xs text-[#57606a]">
+          <span className="hidden xl:inline text-[11px] text-[#8c959f] mr-1">
+            핀 드래그→빈 곳에 놓아 노드 생성 · 우클릭: 메뉴/이동
+          </span>
           <button
             type="button"
             onClick={fitView}
@@ -688,8 +892,25 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
         ref={containerRef}
         onContextMenu={(e) => e.preventDefault()}
         onPointerDown={(e) => {
+          setContextMenu(null);
+          setWireDropMenu(null);
+          const rect = containerRef.current?.getBoundingClientRect();
+          const screenX = rect ? e.clientX - rect.left : 0;
+          const screenY = rect ? e.clientY - rect.top : 0;
+          const pt = toCanvasCoords(e.clientX, e.clientY);
+
+          if (e.button === 2) {
+            startRightPan(e, {
+              kind: 'canvas',
+              canvasX: pt.x,
+              canvasY: pt.y,
+              screenX,
+              screenY,
+            });
+            return;
+          }
+
           if (
-            e.button === 2 ||
             e.button === 1 ||
             e.target === containerRef.current ||
             (e.target as HTMLElement).dataset.canvasBg
@@ -697,6 +918,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
             setSelectedEdgeId(null);
             setDragState({
               kind: 'pan',
+              isRightClick: false,
               startX: e.clientX,
               startY: e.clientY,
               origPanX: pan.x,
@@ -723,7 +945,32 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
             setDragState({ ...dragState, curX: pt.x, curY: pt.y });
           }
         }}
-        onPointerUp={() => setDragState(null)}
+        onPointerUp={(e) => {
+          if (dragState?.kind === 'pan' && dragState.isRightClick && dragState.rightTarget) {
+            const moved = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+            if (moved < 5) {
+              setContextMenu(dragState.rightTarget);
+            }
+          } else if (dragState?.kind === 'wire') {
+            const dist = Math.hypot(
+              dragState.curX - dragState.startX,
+              dragState.curY - dragState.startY
+            );
+            if (dist > 15) {
+              const rect = containerRef.current?.getBoundingClientRect();
+              const pt = toCanvasCoords(e.clientX, e.clientY);
+              setWireDropMenu({
+                sourceNodeId: dragState.sourceNodeId,
+                fromSide: dragState.fromSide,
+                canvasX: pt.x,
+                canvasY: pt.y,
+                screenX: rect ? e.clientX - rect.left : 100,
+                screenY: rect ? e.clientY - rect.top : 100,
+              });
+            }
+          }
+          setDragState(null);
+        }}
         style={{
           backgroundColor: '#f8fafc',
           backgroundImage: [
@@ -760,6 +1007,21 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
               const pathD = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
               const selected = selectedEdgeId === edge.id;
 
+              const onEdgePointerDown = (e: React.PointerEvent) => {
+                if (e.button === 2) {
+                  const rect = containerRef.current?.getBoundingClientRect();
+                  startRightPan(e, {
+                    kind: 'edge',
+                    edgeId: edge.id,
+                    screenX: rect ? e.clientX - rect.left : 0,
+                    screenY: rect ? e.clientY - rect.top : 0,
+                  });
+                  return;
+                }
+                e.stopPropagation();
+                setSelectedEdgeId(edge.id);
+              };
+
               return (
                 <g key={edge.id} className="pointer-events-auto cursor-pointer">
                   <path
@@ -767,10 +1029,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                     fill="none"
                     stroke="transparent"
                     strokeWidth={14}
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                    }}
+                    onPointerDown={onEdgePointerDown}
                   />
                   <path
                     d={pathD}
@@ -778,10 +1037,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                     stroke={selected ? '#dc2626' : '#3b82f6'}
                     strokeWidth={selected ? 3.5 : 2.5}
                     strokeLinecap="round"
-                    onPointerDown={(e) => {
-                      e.stopPropagation();
-                      setSelectedEdgeId(edge.id);
-                    }}
+                    onPointerDown={onEdgePointerDown}
                   />
                 </g>
               );
@@ -804,9 +1060,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
           {pipeline.nodes.length === 0 && (
             <div className="absolute left-12 top-12 w-96 bg-white/90 border border-[#d0d7de] rounded-xl p-5 shadow-sm text-xs text-[#57606a] space-y-2 pointer-events-none">
               <p className="font-bold text-sm text-[#1f2328]">AI 파이프라인 캔버스</p>
-              <p>1. 상단에서 <strong>+ 텍스트 노드</strong> 또는 <strong>+ DB 요소 꺼내 배치</strong>로 입력을 만드세요.</p>
-              <p>2. <strong>+ AI 노드</strong>를 추가하고 노드의 오른쪽 포트를 드래그해 서로 연결하세요.</p>
-              <p>3. <strong>+ 텍스트 출력</strong> / <strong>+ 이미지 출력</strong>에 연결한 뒤 <strong>여기까지 실행</strong> 또는 <strong>이것만 실행</strong>으로 결과를 확인하세요.</p>
+              <p>1. 빈 캔버스를 우클릭하거나 상단에서 노드를 추가하세요.</p>
+              <p>2. 노드의 포트를 끌어 빈 공간에 놓으면 연결할 새 노드를 바로 생성할 수 있습니다.</p>
+              <p>3. <strong>여기까지 실행</strong> 또는 <strong>이것만 실행</strong>으로 결과를 확인하세요.</p>
             </div>
           )}
 
@@ -825,7 +1081,17 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 key={node.id}
                 style={{ left: node.x, top: node.y, width: node.width || 300 }}
                 onPointerDown={(e) => {
-                  if (e.button === 2) return;
+                  if (e.button === 2) {
+                    const rect = containerRef.current?.getBoundingClientRect();
+                    startRightPan(e, {
+                      kind: 'node',
+                      nodeId: node.id,
+                      nodeType: node.type,
+                      screenX: rect ? e.clientX - rect.left : 0,
+                      screenY: rect ? e.clientY - rect.top : 0,
+                    });
+                    return;
+                  }
                   if (
                     (e.target as HTMLElement).closest(
                       'input, textarea, select, button, .mention-editor-content'
@@ -843,7 +1109,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                     origY: node.y,
                   });
                 }}
-                className="absolute bg-white rounded-xl border border-[#d0d7de] shadow-md flex flex-col"
+                className={`absolute bg-white rounded-xl border shadow-md flex flex-col ${
+                  isRunning ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-[#d0d7de]'
+                }`}
               >
                 {/* Header */}
                 <div
@@ -943,37 +1211,42 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 pt-1 border-t border-[#eaeef2]">
-                        <button
-                          type="button"
-                          disabled={isRunning}
-                          onClick={() => handleRunOnlyThis(node.id)}
-                          className="flex-1 px-2 py-1.5 rounded-lg border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] font-semibold text-[#1f2328] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                          title="이전 노드의 캐시된 결과로 이 노드만 실행"
-                        >
-                          {isRunning ? (
+                        {isRunning ? (
+                          <button
+                            type="button"
+                            onClick={handleStopExecution}
+                            className="w-full px-2 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
                             <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <SkipForward className="w-3 h-3 text-blue-600" />
-                          )}
-                          이것만 실행
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isRunning}
-                          onClick={() => handleRunUpToHere(node.id)}
-                          className="flex-1 px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
-                          title="연결된 이전 노드부터 이 노드까지 전부 실행"
-                        >
-                          {isRunning ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <Play className="w-3 h-3" />
-                          )}
-                          여기까지 실행
-                        </button>
+                            <span>실행 중... 클릭해 중단</span>
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                          </button>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isAnyRunning}
+                              onClick={() => handleRunOnlyThis(node.id)}
+                              className="flex-1 px-2 py-1.5 rounded-lg border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] font-semibold text-[#1f2328] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="이전 노드의 캐시된 결과로 이 노드만 실행"
+                            >
+                              <SkipForward className="w-3 h-3 text-blue-600" />
+                              이것만 실행
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAnyRunning}
+                              onClick={() => handleRunUpToHere(node.id)}
+                              className="flex-1 px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                              title="연결된 이전 노드부터 이 노드까지 전부 실행"
+                            >
+                              <Play className="w-3 h-3" />
+                              여기까지 실행
+                            </button>
+                          </>
+                        )}
                       </div>
 
-                      {/* Cached Output Status */}
                       {node.cachedOutput && (
                         <div className="p-2 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] space-y-1">
                           <div className="flex items-center justify-between text-[10px] text-[#656d76]">
@@ -1028,8 +1301,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
+                          disabled={isAnyRunning}
                           onClick={() => handleRunUpToHere(node.id)}
-                          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <Play className="w-3 h-3" />
                           실행
@@ -1085,8 +1359,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       <div className="flex items-center justify-between">
                         <button
                           type="button"
+                          disabled={isAnyRunning}
                           onClick={() => handleRunUpToHere(node.id)}
-                          className="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                         >
                           <Play className="w-3 h-3" />
                           실행
@@ -1105,26 +1380,40 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                   )}
                 </div>
 
-                {/* Input Port (Left) — all except pure text source? Actually any node can receive inputs except text if desired, let's allow on ai, output-text, output-image */}
+                {/* Input Port (Left) */}
                 {node.type !== 'text' && (
                   <div
                     style={{ left: -9, top: 35 }}
-                    title="입력 포트 (여기로 연결)"
+                    title="입력 포트 (드래그하거나 선을 여기로 연결)"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      const pt = getPortPosition(node, 'in');
+                      setDragState({
+                        kind: 'wire',
+                        sourceNodeId: node.id,
+                        fromSide: 'in',
+                        startX: pt.x,
+                        startY: pt.y,
+                        curX: pt.x,
+                        curY: pt.y,
+                      });
+                    }}
                     onPointerUp={(e) => {
                       e.stopPropagation();
-                      completeWire(node.id);
+                      completeWireToPort(node.id, 'in');
                     }}
-                    className="absolute w-[18px] h-[18px] rounded-full bg-slate-600 border-2 border-white shadow hover:scale-125 hover:bg-blue-600 transition-transform cursor-pointer flex items-center justify-center"
+                    className="absolute w-[18px] h-[18px] rounded-full bg-slate-600 border-2 border-white shadow hover:scale-125 hover:bg-blue-600 transition-transform cursor-crosshair flex items-center justify-center"
                   >
                     <span className="w-1.5 h-1.5 rounded-full bg-white" />
                   </div>
                 )}
 
-                {/* Output Port (Right) — text and ai nodes */}
+                {/* Output Port (Right) */}
                 {(node.type === 'text' || node.type === 'ai') && (
                   <div
                     style={{ right: -9, top: 35 }}
-                    title="출력 포트 (드래그하여 다음 노드에 연결)"
+                    title="출력 포트 (드래그해 연결하거나 빈 공간에 놓아 새 노드 추가)"
                     onPointerDown={(e) => {
                       if (e.button !== 0) return;
                       e.stopPropagation();
@@ -1132,11 +1421,16 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       setDragState({
                         kind: 'wire',
                         sourceNodeId: node.id,
+                        fromSide: 'out',
                         startX: pt.x,
                         startY: pt.y,
                         curX: pt.x,
                         curY: pt.y,
                       });
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      completeWireToPort(node.id, 'out');
                     }}
                     className="absolute w-[18px] h-[18px] rounded-full bg-blue-600 border-2 border-white shadow hover:scale-125 hover:bg-indigo-600 transition-transform cursor-crosshair flex items-center justify-center"
                   >
@@ -1147,6 +1441,248 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
             );
           })}
         </div>
+
+        {/* ComfyUI-style Wire Drop Node Creation Menu */}
+        {wireDropMenu && (
+          <div
+            style={{ left: wireDropMenu.screenX, top: wireDropMenu.screenY }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute z-50 w-52 bg-white border border-[#d0d7de] rounded-xl shadow-2xl py-1.5 text-xs text-[#1f2328]"
+          >
+            <div className="px-3 py-1 text-[10px] font-bold text-[#656d76] border-b border-[#f0f2f4]">
+              연결할 노드 추가
+            </div>
+            {wireDropMenu.fromSide === 'out' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => addNodeFromWireDrop('ai')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-3.5 h-3.5 text-blue-600" />
+                  AI 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addNodeFromWireDrop('output-text')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5 text-emerald-600" />
+                  텍스트 출력 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addNodeFromWireDrop('output-image')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-purple-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-purple-600" />
+                  이미지 출력 노드
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => addNodeFromWireDrop('text')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-600" />
+                  텍스트 / DB 입력 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => addNodeFromWireDrop('ai')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-3.5 h-3.5 text-blue-600" />
+                  AI 노드
+                </button>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* Right-Click Context Menu */}
+        {contextMenu && (
+          <div
+            style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute z-50 w-52 bg-white border border-[#d0d7de] rounded-xl shadow-2xl py-1.5 text-xs text-[#1f2328]"
+          >
+            {contextMenu.kind === 'canvas' && (
+              <>
+                <div className="px-3 py-1 text-[10px] font-bold text-[#656d76] border-b border-[#f0f2f4]">
+                  여기에 노드 추가
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addNode('text', undefined, undefined, {
+                      x: contextMenu.canvasX,
+                      y: contextMenu.canvasY,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-slate-600" />
+                  텍스트 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addNode('ai', undefined, undefined, {
+                      x: contextMenu.canvasX,
+                      y: contextMenu.canvasY,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-3.5 h-3.5 text-blue-600" />
+                  AI 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addNode('output-text', undefined, undefined, {
+                      x: contextMenu.canvasX,
+                      y: contextMenu.canvasY,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-emerald-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <FilePlus2 className="w-3.5 h-3.5 text-emerald-600" />
+                  텍스트 출력 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addNode('output-image', undefined, undefined, {
+                      x: contextMenu.canvasX,
+                      y: contextMenu.canvasY,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-purple-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5 text-purple-600" />
+                  이미지 출력 노드
+                </button>
+                <div className="my-1 border-t border-[#e5e7eb]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    fitView();
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                >
+                  <Scan className="w-3.5 h-3.5 text-[#57606a]" />
+                  화면에 맞추기
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void handleRunAll();
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 text-indigo-700 flex items-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  전체 파이프라인 실행
+                </button>
+              </>
+            )}
+
+            {contextMenu.kind === 'node' && (
+              <>
+                {contextMenu.nodeType === 'ai' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nid = contextMenu.nodeId;
+                      setContextMenu(null);
+                      void handleRunOnlyThis(nid);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                  >
+                    <SkipForward className="w-3.5 h-3.5 text-blue-600" />
+                    이것만 실행
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nid = contextMenu.nodeId;
+                    setContextMenu(null);
+                    void handleRunUpToHere(nid);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 text-blue-600" />
+                  여기까지 실행
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    duplicateNode(contextMenu.nodeId);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-[#57606a]" />
+                  노드 복제
+                </button>
+                {contextMenu.nodeType === 'ai' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      patchNode(contextMenu.nodeId, {
+                        cachedOutput: undefined,
+                        cachedImageUrl: undefined,
+                        cachedAt: undefined,
+                        lastToolLogs: undefined,
+                      });
+                      setContextMenu(null);
+                    }}
+                    className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-[#57606a]" />
+                    캐시 비우기
+                  </button>
+                )}
+                <div className="my-1 border-t border-[#e5e7eb]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeNode(contextMenu.nodeId);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  노드 삭제
+                </button>
+              </>
+            )}
+
+            {contextMenu.kind === 'edge' && (
+              <button
+                type="button"
+                onClick={() => {
+                  removeEdge(contextMenu.edgeId);
+                  setContextMenu(null);
+                }}
+                className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 flex items-center gap-2 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                연결선 삭제
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {lightboxUrl && (

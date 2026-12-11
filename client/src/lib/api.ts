@@ -179,13 +179,16 @@ export async function submitCodexCallbackUrlApi(callbackUrl: string): Promise<{
   });
 }
 
-export async function runAiChatApi(params: {
-  prompt: string;
-  history: Array<{ role: 'user' | 'assistant'; content: string }>;
-  pageContext?: Record<string, unknown> | null;
-  allowDbWrite: boolean;
-  allowWebSearch: boolean;
-}): Promise<{
+export async function runAiChatApi(
+  params: {
+    prompt: string;
+    history: Array<{ role: 'user' | 'assistant'; content: string }>;
+    pageContext?: Record<string, unknown> | null;
+    allowDbWrite: boolean;
+    allowWebSearch: boolean;
+  },
+  signal?: AbortSignal
+): Promise<{
   text: string;
   toolLogs: AiToolLog[];
   backupSnapshotId: string | null;
@@ -193,17 +196,21 @@ export async function runAiChatApi(params: {
   return apiFetch('/api/ai/chat', {
     method: 'POST',
     body: JSON.stringify(params),
+    signal,
   });
 }
 
-export async function runAiPipelineNodeApi(params: {
-  prompt: string;
-  upstreamInputs: Array<{ label: string; content: string }>;
-  pageContext?: Record<string, unknown> | null;
-  allowDbWrite: boolean;
-  allowWebSearch: boolean;
-  outputMode: 'text' | 'image';
-}): Promise<{
+export async function runAiPipelineNodeApi(
+  params: {
+    prompt: string;
+    upstreamInputs: Array<{ label: string; content: string }>;
+    pageContext?: Record<string, unknown> | null;
+    allowDbWrite: boolean;
+    allowWebSearch: boolean;
+    outputMode: 'text' | 'image';
+  },
+  signal?: AbortSignal
+): Promise<{
   text: string;
   imageUrl?: string;
   toolLogs: AiToolLog[];
@@ -212,5 +219,6 @@ export async function runAiPipelineNodeApi(params: {
   return apiFetch('/api/ai/pipeline/run-node', {
     method: 'POST',
     body: JSON.stringify(params),
+    signal,
   });
 }

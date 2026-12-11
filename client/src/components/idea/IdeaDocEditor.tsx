@@ -2,9 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { EditorContent, useEditor } from '@tiptap/react';
 import Image from '@tiptap/extension-image';
 import Placeholder from '@tiptap/extension-placeholder';
+import { TableKit } from '@tiptap/extension-table';
 import TaskItem from '@tiptap/extension-task-item';
 import TaskList from '@tiptap/extension-task-list';
 import StarterKit from '@tiptap/starter-kit';
+import { marked } from 'marked';
 import {
   Bold,
   CheckSquare,
@@ -23,6 +25,7 @@ import {
   Plus,
   Quote,
   Strikethrough,
+  Table as TableIcon,
   Underline as UnderlineIcon,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
@@ -89,54 +92,42 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function convertTokensToHtml(str: string): string {
+  return str
+    .replace(
+      /\[\[(item|attr|action|room):([^\]]+)\]\]/g,
+      (_m, type: string, id: string) =>
+        `<span data-entity-mention="true" data-entity-type="${escapeHtml(
+          type
+        )}" data-entity-id="${escapeHtml(id)}"></span>`
+    )
+    .replace(
+      /\[이미지:\s*([^\]]+)\]/g,
+      (_m, url: string) => `\n<img src="${escapeHtml(url.trim())}" />\n`
+    );
+}
+
 function legacyPlainTextToHtml(raw: string): string {
   if (!raw) return '<p></p>';
   const trimmed = raw.trimStart();
-  if (
+  const isAlreadyHtml =
     trimmed.startsWith('<p') ||
     trimmed.startsWith('<h') ||
     trimmed.startsWith('<ul') ||
     trimmed.startsWith('<ol') ||
+    trimmed.startsWith('<table') ||
     trimmed.startsWith('<blockquote') ||
     trimmed.startsWith('<pre') ||
     trimmed.startsWith('<img') ||
-    trimmed.startsWith('<hr')
-  ) {
-    return raw;
+    trimmed.startsWith('<hr');
+
+  const withTokens = convertTokensToHtml(raw);
+  if (isAlreadyHtml) {
+    return withTokens;
   }
 
-  const lines = raw.split('\n');
-  return lines
-    .map((line) => {
-      const imgOnly = line.trim().match(/^\[이미지:\s*([^\]]+)\]$/);
-      if (imgOnly) {
-        return `<img src="${escapeHtml(imgOnly[1].trim())}" />`;
-      }
-      if (!line) return '<p></p>';
-
-      let html = '';
-      const regex = /\[\[(item|attr|action|room):([^\]]+)\]\]|\[이미지:\s*([^\]]+)\]/g;
-      let lastIndex = 0;
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(line)) !== null) {
-        if (match.index > lastIndex) {
-          html += escapeHtml(line.slice(lastIndex, match.index));
-        }
-        if (match[1] && match[2]) {
-          html += `<span data-entity-mention="true" data-entity-type="${escapeHtml(
-            match[1]
-          )}" data-entity-id="${escapeHtml(match[2])}"></span>`;
-        } else if (match[3]) {
-          html += `</p><img src="${escapeHtml(match[3].trim())}" /><p>`;
-        }
-        lastIndex = regex.lastIndex;
-      }
-      if (lastIndex < line.length) {
-        html += escapeHtml(line.slice(lastIndex));
-      }
-      return `<p>${html}</p>`;
-    })
-    .join('');
+  const parsed = marked.parse(withTokens, { gfm: true, breaks: true, async: false });
+  return typeof parsed === 'string' && parsed.trim() ? parsed : '<p></p>';
 }
 
 export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEntity }) => {
@@ -199,6 +190,9 @@ export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEnt
         Image.configure({
           inline: false,
           allowBase64: true,
+        }),
+        TableKit.configure({
+          table: { resizable: false },
         }),
         TaskList,
         TaskItem.configure({ nested: true }),
@@ -425,6 +419,15 @@ export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEnt
           hint: '---',
           icon: <Minus className="w-3.5 h-3.5" />,
           run: () => editor.chain().focus().setHorizontalRule().run(),
+        },
+        {
+          id: 'table',
+          label: '표 (3×3)',
+          keywords: 'table grid 표 테이블',
+          hint: '| 표 |',
+          icon: <TableIcon className="w-3.5 h-3.5" />,
+          run: () =>
+            editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
         },
         {
           id: 'image',
@@ -744,6 +747,14 @@ export const IdeaDocEditor: React.FC<IdeaDocEditorProps> = ({ docId, onSelectEnt
             onClick={() => editor.chain().focus().setHorizontalRule().run()}
           >
             <Minus className="w-3.5 h-3.5" />
+          </ToolbarBtn>
+          <ToolbarBtn
+            title="표 삽입 (3×3)"
+            onClick={() =>
+              editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+            }
+          >
+            <TableIcon className="w-3.5 h-3.5" />
           </ToolbarBtn>
 
           <div className="w-px h-4 bg-[#e5e7eb] mx-1" />
