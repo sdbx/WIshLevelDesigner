@@ -363,8 +363,9 @@ export function deleteLevelMapEntities(doc: Y.Doc, mapId: string): void {
   });
 }
 
-export function migrateLegacyLevelMapsToEntities(doc: Y.Doc): void {
+export function migrateLegacyLevelMapsToEntities(doc: Y.Doc): boolean {
   const levelMaps = doc.getMap('levelMaps');
+  const entities = doc.getMap('levelMapEntities');
   const toMigrate: RawLevelMapShape[] = [];
   levelMaps.forEach((rawVal, mapId) => {
     const rec = rawVal as RawLevelMapShape | undefined;
@@ -380,12 +381,43 @@ export function migrateLegacyLevelMapsToEntities(doc: Y.Doc): void {
       toMigrate.push({ ...rec, id: rec.id || mapId });
     }
   });
-  if (toMigrate.length === 0) return;
+  if (toMigrate.length === 0) return false;
   doc.transact(() => {
     for (const rec of toMigrate) {
-      writeLevelMapEntitiesFromRecord(doc, rec);
+      const prefix = `${rec.id}::`;
+      const putIfAbsent = (kind: string, item: ({ id?: string } & Record<string, unknown>) | undefined) => {
+        if (!item?.id) return;
+        const key = `${prefix}${kind}::${item.id}`;
+        if (!entities.has(key)) entities.set(key, item);
+      };
+      for (const n of rec.nodes || []) putIfAbsent('node', n);
+      for (const e of rec.edges || []) putIfAbsent('edge', e);
+      for (const a of rec.annotations || []) putIfAbsent('ann', a);
+      for (const pn of rec.pipelineNodes || []) putIfAbsent('pnode', pn);
+      for (const an of rec.aiNodes || []) {
+        if (an?.id) {
+          putIfAbsent('pnode', {
+            id: an.id,
+            type: 'ai',
+            title: an.title,
+            x: an.x,
+            y: an.y,
+            width: an.width || 336,
+            content: an.content,
+            allowDbWrite: an.allowDbWrite,
+            allowWebSearch: an.allowWebSearch,
+            cachedOutput: an.cachedOutput,
+            cachedImageUrl: an.cachedImageUrl,
+            cachedAt: an.cachedAt,
+            lastToolLogs: an.lastToolLogs,
+          });
+        }
+      }
+      for (const pe of rec.pipelineEdges || []) putIfAbsent('pedge', pe);
+      levelMaps.set(rec.id, { id: rec.id, _v: 2 });
     }
   }, 'legacy-map-migration');
+  return true;
 }
 
 export function reconstructAllLevelMaps(
@@ -393,41 +425,39 @@ export function reconstructAllLevelMaps(
 ): Record<string, { id: string; nodes: unknown[]; edges: unknown[]; annotations: unknown[]; pipelineNodes: unknown[]; pipelineEdges: unknown[] }> {
   const levelMaps = doc.getMap('levelMaps');
   const entities = doc.getMap('levelMapEntities');
-  const result: Record<
+  const buckets: Record<
     string,
     {
-      id: string;
-      nodes: unknown[];
-      edges: unknown[];
-      annotations: unknown[];
-      pipelineNodes: unknown[];
-      pipelineEdges: unknown[];
+      nodes: Map<string, unknown>;
+      edges: Map<string, unknown>;
+      annotations: Map<string, unknown>;
+      pipelineNodes: Map<string, unknown>;
+      pipelineEdges: Map<string, unknown>;
     }
   > = {};
 
-  const ensureMap = (id: string) => {
-    if (!result[id]) {
-      result[id] = {
-        id,
-        nodes: [],
-        edges: [],
-        annotations: [],
-        pipelineNodes: [],
-        pipelineEdges: [],
+  const ensureBucket = (id: string) => {
+    if (!buckets[id]) {
+      buckets[id] = {
+        nodes: new Map(),
+        edges: new Map(),
+        annotations: new Map(),
+        pipelineNodes: new Map(),
+        pipelineEdges: new Map(),
       };
     }
-    return result[id];
+    return buckets[id];
   };
 
   levelMaps.forEach((rawVal, mapId) => {
     const rec = rawVal as RawLevelMapShape | undefined;
-    const target = ensureMap(mapId);
+    const b = ensureBucket(mapId);
     if (rec && rec._v !== 2) {
-      if (Array.isArray(rec.nodes)) target.nodes.push(...rec.nodes);
-      if (Array.isArray(rec.edges)) target.edges.push(...rec.edges);
-      if (Array.isArray(rec.annotations)) target.annotations.push(...rec.annotations);
-      if (Array.isArray(rec.pipelineNodes)) target.pipelineNodes.push(...rec.pipelineNodes);
-      if (Array.isArray(rec.pipelineEdges)) target.pipelineEdges.push(...rec.pipelineEdges);
+      for (const n of rec.nodes || []) if (n?.id) b.nodes.set(n.id, n);
+      for (const e of rec.edges || []) if (e?.id) b.edges.set(e.id, e);
+      for (const a of rec.annotations || []) if (a?.id) b.annotations.set(a.id, a);
+      for (const pn of rec.pipelineNodes || []) if (pn?.id) b.pipelineNodes.set(pn.id, pn);
+      for (const pe of rec.pipelineEdges || []) if (pe?.id) b.pipelineEdges.set(pe.id, pe);
     }
   });
 
@@ -439,14 +469,37 @@ export function reconstructAllLevelMaps(
     const secondSep = rest.indexOf('::');
     if (secondSep === -1) return;
     const kind = rest.slice(0, secondSep);
-    const target = ensureMap(mapId);
-    if (kind === 'node') target.nodes.push(val);
-    else if (kind === 'edge') target.edges.push(val);
-    else if (kind === 'ann') target.annotations.push(val);
-    else if (kind === 'pnode') target.pipelineNodes.push(val);
-    else if (kind === 'pedge') target.pipelineEdges.push(val);
+    const fallbackId = rest.slice(secondSep + 2);
+    const b = ensureBucket(mapId);
+    const objId = (val as { id?: string } | null)?.id || fallbackId;
+    if (kind === 'node') b.nodes.set(objId, val);
+    else if (kind === 'edge') b.edges.set(objId, val);
+    else if (kind === 'ann') b.annotations.set(objId, val);
+    else if (kind === 'pnode') b.pipelineNodes.set(objId, val);
+    else if (kind === 'pedge') b.pipelineEdges.set(objId, val);
   });
 
+  const result: Record<
+    string,
+    {
+      id: string;
+      nodes: unknown[];
+      edges: unknown[];
+      annotations: unknown[];
+      pipelineNodes: unknown[];
+      pipelineEdges: unknown[];
+    }
+  > = {};
+  for (const [id, b] of Object.entries(buckets)) {
+    result[id] = {
+      id,
+      nodes: Array.from(b.nodes.values()),
+      edges: Array.from(b.edges.values()),
+      annotations: Array.from(b.annotations.values()),
+      pipelineNodes: Array.from(b.pipelineNodes.values()),
+      pipelineEdges: Array.from(b.pipelineEdges.values()),
+    };
+  }
   return result;
 }
 
@@ -462,7 +515,9 @@ function loadDocument(): Y.Doc {
 
   if (row?.state) {
     Y.applyUpdate(doc, new Uint8Array(row.state));
-    migrateLegacyLevelMapsToEntities(doc);
+    if (migrateLegacyLevelMapsToEntities(doc)) {
+      saveDocument(doc);
+    }
   } else {
     seedInitialWorkspace(doc);
     const encoded = Y.encodeStateAsUpdate(doc);
