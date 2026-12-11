@@ -120,7 +120,15 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   onSelectEntity,
   onOpenChatFile,
 }) => {
-  const { user, files, aiChats, upsertFile, updateAiChat } = useWorkspace();
+  const {
+    user,
+    files,
+    aiChats,
+    upsertFile,
+    appendChatMessage,
+    clearChatMessages,
+    updateAiChatSettings,
+  } = useWorkspace();
   const storageKey = `wishwalk_ai_chat_${user.userId}`;
 
   const [selectedSidebarFileId, setSelectedSidebarFileId] = useState<string>('');
@@ -213,8 +221,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     key: 'includePageContext' | 'allowDbWrite' | 'allowWebSearch',
     nextVal: boolean
   ) => {
-    if (activeFileId && sharedChat) {
-      updateAiChat({ ...sharedChat, [key]: nextVal });
+    if (activeFileId) {
+      updateAiChatSettings(activeFileId, { [key]: nextVal });
     } else {
       if (key === 'includePageContext') setLocalIncludePageContext(nextVal);
       if (key === 'allowDbWrite') setLocalAllowDbWrite(nextVal);
@@ -224,26 +232,16 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
   const appendMessageToActiveChat = (msg: AiChatMessage) => {
     if (activeFileId) {
-      const latest = aiChatsRef.current[activeFileId] || {
-        id: activeFileId,
-        messages: [],
-        allowDbWrite: true,
-        allowWebSearch: false,
-        includePageContext: true,
-      };
-      updateAiChat({
-        ...latest,
-        messages: [...(latest.messages || []), msg],
-      });
+      appendChatMessage(activeFileId, msg);
     } else {
       setLocalMessages((prev) => [...prev, msg]);
     }
   };
 
   const handleClearChat = () => {
-    if (activeFileId && sharedChat) {
+    if (activeFileId) {
       if (!window.confirm('이 공유 AI 채팅 파일의 대화를 모두 비울까요?')) return;
-      updateAiChat({ ...sharedChat, messages: [] });
+      clearChatMessages(activeFileId);
     } else {
       setLocalMessages([]);
     }
@@ -265,13 +263,14 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       order: files.length,
       createdAt: new Date().toISOString(),
     });
-    updateAiChat({
-      id: newId,
-      messages: [...messages],
+    updateAiChatSettings(newId, {
       allowDbWrite,
       allowWebSearch,
       includePageContext,
     });
+    for (const m of messages) {
+      appendChatMessage(newId, m);
+    }
     if (onOpenChatFile) {
       onOpenChatFile(newId, name.trim());
     } else {

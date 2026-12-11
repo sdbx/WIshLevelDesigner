@@ -4,6 +4,7 @@ import * as Y from 'yjs';
 import type {
   ActionRecord,
   AiChatFileRecord,
+  AiChatMessage,
   AnnotationBox,
   AttributeRecord,
   AuthUser,
@@ -23,10 +24,13 @@ import type {
 import { computeBacklinks, type WorkspaceSnapshot } from '../lib/backlinks';
 import { type ConnectionStatus, YjsWsClient } from '../lib/yjsClient';
 
+export const GLOBAL_CHAT_ID = '__global_team_chat__';
+
 interface WorkspaceContextValue extends WorkspaceSnapshot {
   user: AuthUser;
   connectionStatus: ConnectionStatus;
   peers: PeerAwareness[];
+  globalChatMessages: AiChatMessage[];
   updatePresence: (patch: {
     activeTabId?: string;
     activeTabTitle?: string;
@@ -57,6 +61,12 @@ interface WorkspaceContextValue extends WorkspaceSnapshot {
   deleteMapPipeEdge: (mapId: string, edgeId: string) => void;
   updatePipeline: (pipeline: PipelineRecord) => void;
   updateAiChat: (chat: AiChatFileRecord) => void;
+  appendChatMessage: (chatId: string, msg: AiChatMessage) => void;
+  clearChatMessages: (chatId: string) => void;
+  updateAiChatSettings: (
+    chatId: string,
+    patch: { allowDbWrite?: boolean; allowWebSearch?: boolean; includePageContext?: boolean }
+  ) => void;
   getEntityName: (type: EntityType, id: string) => string;
   getBacklinks: (type: EntityType, id: string) => ReturnType<typeof computeBacklinks>;
   exportWorkspaceJson: () => string;
@@ -259,6 +269,62 @@ function diffWriteLevelMapEntities(doc: Y.Doc, map: LevelMapRecord): void {
   syncKind('pedge', map.pipelineEdges || []);
 }
 
+function reconstructChats(doc: Y.Doc): {
+  aiChats: Record<string, AiChatFileRecord>;
+  globalChatMessages: AiChatMessage[];
+} {
+  const metaMap = doc.getMap<AiChatFileRecord>('aiChats');
+  const msgMap = doc.getMap<AiChatMessage>('chatMessages');
+
+  const msgBuckets = new Map<string, Map<string, AiChatMessage>>();
+  const ensureBucket = (chatId: string) => {
+    let m = msgBuckets.get(chatId);
+    if (!m) {
+      m = new Map();
+      msgBuckets.set(chatId, m);
+    }
+    return m;
+  };
+
+  const settingsMap = new Map<string, AiChatFileRecord>();
+  metaMap.forEach((rec, chatId) => {
+    settingsMap.set(chatId, rec);
+    const b = ensureBucket(chatId);
+    for (const msg of rec.messages || []) {
+      if (msg?.id) b.set(msg.id, msg);
+    }
+  });
+
+  msgMap.forEach((msg, key) => {
+    const sep = key.indexOf('::');
+    if (sep === -1) return;
+    const chatId = key.slice(0, sep);
+    const fallbackId = key.slice(sep + 2);
+    const msgId = msg?.id || fallbackId;
+    ensureBucket(chatId).set(msgId, msg);
+  });
+
+  const aiChats: Record<string, AiChatFileRecord> = {};
+  settingsMap.forEach((rec, chatId) => {
+    const msgs = Array.from(ensureBucket(chatId).values()).sort((a, b) =>
+      (a.createdAt || '').localeCompare(b.createdAt || '')
+    );
+    aiChats[chatId] = {
+      id: chatId,
+      allowDbWrite: rec.allowDbWrite,
+      allowWebSearch: rec.allowWebSearch,
+      includePageContext: rec.includePageContext,
+      messages: msgs,
+    };
+  });
+
+  const globalChatMessages = Array.from(ensureBucket(GLOBAL_CHAT_ID).values()).sort((a, b) =>
+    (a.createdAt || '').localeCompare(b.createdAt || '')
+  );
+
+  return { aiChats, globalChatMessages };
+}
+
 export const WorkspaceProvider: React.FC<{
   user: AuthUser;
   token: string;
@@ -267,6 +333,7 @@ export const WorkspaceProvider: React.FC<{
   const clientRef = useRef<YjsWsClient | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [peers, setPeers] = useState<PeerAwareness[]>([]);
+  const [globalChatMessages, setGlobalChatMessages] = useState<AiChatMessage[]>([]);
   const [snapshot, setSnapshot] = useState<WorkspaceSnapshot>({
     attributes: [],
     items: [],
@@ -293,6 +360,8 @@ export const WorkspaceProvider: React.FC<{
 
     const syncSnapshot = () => {
       const doc = client.doc;
+      const { aiChats, globalChatMessages: nextGlobal } = reconstructChats(doc);
+      setGlobalChatMessages(nextGlobal);
       setSnapshot({
         attributes: mapToArray(doc.getMap<AttributeRecord>('attributes')),
         items: mapToArray(doc.getMap<ItemRecord>('items')),
@@ -302,7 +371,7 @@ export const WorkspaceProvider: React.FC<{
         ideaDocs: mapToRecord(doc.getMap<IdeaDocRecord>('ideaDocs')),
         levelMaps: reconstructLevelMaps(doc),
         pipelines: mapToRecord(doc.getMap<PipelineRecord>('pipelines')),
-        aiChats: mapToRecord(doc.getMap<AiChatFileRecord>('aiChats')),
+        aiChats,
       });
     };
 
@@ -566,6 +635,10 @@ export const WorkspaceProvider: React.FC<{
         });
         doc.getMap('pipelines').delete(delId);
         doc.getMap('aiChats').delete(delId);
+        const msgMap = doc.getMap('chatMessages');
+        Array.from(msgMap.keys()).forEach((k) => {
+          if (k.startsWith(prefix)) msgMap.delete(k);
+        });
       }
     });
   }, []);
@@ -709,9 +782,63 @@ export const WorkspaceProvider: React.FC<{
     const doc = clientRef.current?.doc;
     if (!doc) return;
     doc.transact(() => {
-      doc.getMap<AiChatFileRecord>('aiChats').set(chat.id, chat);
+      const msgMap = doc.getMap<AiChatMessage>('chatMessages');
+      for (const m of chat.messages || []) {
+        if (m?.id) msgMap.set(`${chat.id}::${m.id}`, m);
+      }
+      doc.getMap<AiChatFileRecord>('aiChats').set(chat.id, {
+        ...chat,
+        messages: [],
+      });
     });
   }, []);
+
+  const appendChatMessage = useCallback((chatId: string, msg: AiChatMessage) => {
+    const doc = clientRef.current?.doc;
+    if (!doc || !msg?.id) return;
+    doc.transact(() => {
+      doc.getMap<AiChatMessage>('chatMessages').set(`${chatId}::${msg.id}`, msg);
+    });
+  }, []);
+
+  const clearChatMessages = useCallback((chatId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      const msgMap = doc.getMap<AiChatMessage>('chatMessages');
+      const prefix = `${chatId}::`;
+      Array.from(msgMap.keys()).forEach((k) => {
+        if (k.startsWith(prefix)) msgMap.delete(k);
+      });
+      const metaMap = doc.getMap<AiChatFileRecord>('aiChats');
+      const existing = metaMap.get(chatId);
+      if (existing && (existing.messages?.length || 0) > 0) {
+        metaMap.set(chatId, { ...existing, messages: [] });
+      }
+    });
+  }, []);
+
+  const updateAiChatSettings = useCallback(
+    (
+      chatId: string,
+      patch: { allowDbWrite?: boolean; allowWebSearch?: boolean; includePageContext?: boolean }
+    ) => {
+      const doc = clientRef.current?.doc;
+      if (!doc) return;
+      doc.transact(() => {
+        const metaMap = doc.getMap<AiChatFileRecord>('aiChats');
+        const cur = metaMap.get(chatId) || {
+          id: chatId,
+          messages: [],
+          allowDbWrite: true,
+          allowWebSearch: false,
+          includePageContext: true,
+        };
+        metaMap.set(chatId, { ...cur, ...patch });
+      });
+    },
+    []
+  );
 
   const getEntityName = useCallback(
     (type: EntityType, id: string): string => {
@@ -792,9 +919,16 @@ export const WorkspaceProvider: React.FC<{
 
       if (parsed.aiChats && typeof parsed.aiChats === 'object') {
         const m = doc.getMap<AiChatFileRecord>('aiChats');
+        const msgMap = doc.getMap<AiChatMessage>('chatMessages');
         Array.from(m.keys()).forEach((k) => m.delete(k));
+        Array.from(msgMap.keys()).forEach((k) => {
+          if (!k.startsWith(`${GLOBAL_CHAT_ID}::`)) msgMap.delete(k);
+        });
         for (const [k, v] of Object.entries(parsed.aiChats)) {
-          m.set(k, v);
+          for (const msg of v.messages || []) {
+            if (msg?.id) msgMap.set(`${k}::${msg.id}`, msg);
+          }
+          m.set(k, { ...v, id: v.id || k, messages: [] });
         }
       }
     });
@@ -806,6 +940,7 @@ export const WorkspaceProvider: React.FC<{
       user,
       connectionStatus,
       peers,
+      globalChatMessages,
       updatePresence,
       upsertAttribute,
       deleteAttribute,
@@ -832,6 +967,9 @@ export const WorkspaceProvider: React.FC<{
       deleteMapPipeEdge,
       updatePipeline,
       updateAiChat,
+      appendChatMessage,
+      clearChatMessages,
+      updateAiChatSettings,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,
@@ -842,6 +980,7 @@ export const WorkspaceProvider: React.FC<{
       user,
       connectionStatus,
       peers,
+      globalChatMessages,
       updatePresence,
       upsertAttribute,
       deleteAttribute,
@@ -868,6 +1007,9 @@ export const WorkspaceProvider: React.FC<{
       deleteMapPipeEdge,
       updatePipeline,
       updateAiChat,
+      appendChatMessage,
+      clearChatMessages,
+      updateAiChatSettings,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,

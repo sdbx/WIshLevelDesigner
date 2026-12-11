@@ -24,6 +24,7 @@ import type {
 import { AiChatPanel } from '../ai/AiChatPanel';
 import { AiSettingsModal } from '../ai/AiSettingsModal';
 import { HistoryModal } from '../ai/HistoryModal';
+import { GlobalTeamChatWidget } from '../chat/GlobalTeamChatWidget';
 import { DatabaseView, type DbKind } from '../db/DatabaseView';
 import { IdeaDocEditor } from '../idea/IdeaDocEditor';
 import { EntityInspector } from '../inspector/EntityInspector';
@@ -666,6 +667,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
 
       {showHistoryModal && <HistoryModal onClose={() => setShowHistoryModal(false)} />}
       {showAiSettingsModal && <AiSettingsModal onClose={() => setShowAiSettingsModal(false)} />}
+      <GlobalTeamChatWidget onSelectEntity={handleInspect} />
     </div>
   );
 };

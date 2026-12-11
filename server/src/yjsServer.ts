@@ -23,6 +23,7 @@ const TOP_LEVEL_MAPS = [
   'levelMapEntities',
   'pipelines',
   'aiChats',
+  'chatMessages',
 ] as const;
 
 interface WorkspaceSocket extends WebSocket {
@@ -43,6 +44,7 @@ function seedInitialWorkspace(doc: Y.Doc): void {
   doc.getMap('levelMapEntities');
   doc.getMap('pipelines');
   doc.getMap('aiChats');
+  doc.getMap('chatMessages');
 
   doc.transact(() => {
     const attrKeyId = 'attr-key';
