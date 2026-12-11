@@ -11,21 +11,23 @@
 
 ---
 
-## Self-hosted Runner + Portainer 자동 배포
+## Portainer CE 배포 (GitHub 무료 러너 + GHCR + Watchtower)
 
-`main` 브랜치에 푸시하면 같은 서버의 GitHub Actions Self-hosted Runner가 자동으로 Docker 이미지를 빌드하고 `docker compose -p wishwalk up -d --build`로 컨테이너를 재배포합니다.
+`main` 브랜치에 푸시하면 GitHub Actions(`ubuntu-latest`)가 `ghcr.io/sdbx/wishleveldesigner:latest` 단일 태그로 이미지를 빌드·푸시하고, `watchtower` 컨테이너가 2분 주기로 새 이미지를 감지해 자동 재배포합니다.
 
-- **컨테이너/스택 이름**: `wishwalk` (`wishwalk-app` 컨테이너) — Portainer의 `Containers` 및 `Volumes`(`wishwalk_data`)에서 상태·로그를 바로 확인·관리할 수 있습니다.
-- **데이터 영속성**: SQLite DB와 업로드 이미지는 Docker named volume `wishwalk_data`(`/app/data`)에 보관되므로 재배포 시에도 데이터가 유지됩니다.
-- **환경변수 시크릿(선택)**: GitHub 저장소 `Settings` → `Secrets and variables` → `Actions`에 `INVITE_CODE`, `JWT_SECRET`을 등록하면 배포 시 자동 적용됩니다(미설정 시 기본값 `WISHWALK-2026` 사용).
+1. **GHCR 패키지 공개 설정 (최초 1회)**:
+   - 첫 Actions 빌드 완료 후 GitHub 저장소 우측 `Packages` → `wishleveldesigner` → `Package settings`에서 **Public**으로 변경하세요. (Private 유지 시 Portainer `Registries` 및 Watchtower에 GitHub PAT 등록 필요)
+2. **Portainer에서 Stack 생성**:
+   - Portainer → `Stacks` → `+ Add stack` → **Web editor**에 [docker-compose.portainer.yml](docker-compose.portainer.yml) 내용을 붙여넣거나, **Repository** 방식에서 Compose path를 `docker-compose.portainer.yml`로 지정합니다.
+   - `Environment variables`에서 `INVITE_CODE`, `JWT_SECRET`을 설정한 뒤 `Deploy the stack` 클릭.
 
 ---
 
-## 수동 Docker 실행 방법
+## 로컬 Docker 실행 방법
 ```bash
 docker compose up -d --build
 ```
-브라우저에서 `http://<서버IP>:3001` 접속 후 초대코드(`WISHWALK-2026`)로 첫 계정을 생성하세요.
+브라우저에서 `http://localhost:3001` 접속 후 기본 초대코드 `WISHWALK-2026` 으로 첫 계정을 생성하세요.
 
 ## 로컬 개발 실행 방법
 ```bash

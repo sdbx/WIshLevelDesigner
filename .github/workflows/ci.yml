@@ -1,4 +1,4 @@
-name: Deploy WishWalk
+name: Build and Push GHCR
 
 on:
   push:
@@ -7,21 +7,31 @@ on:
     branches: [main]
 
 jobs:
-  deploy:
-    runs-on: self-hosted
+  docker:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify Docker build (PR)
-        if: github.event_name == 'pull_request'
-        run: docker build -t wishwalk:pr-check .
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
 
-      - name: Build and deploy with Docker Compose
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          INVITE_CODE: ${{ secrets.INVITE_CODE || 'WISHWALK-2026' }}
-          JWT_SECRET: ${{ secrets.JWT_SECRET || 'change-this-secret-in-production' }}
-        run: |
-          docker compose -p wishwalk up -d --build --remove-orphans
-          docker image prune -f
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push Docker image (latest only)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ghcr.io/sdbx/wishleveldesigner:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
