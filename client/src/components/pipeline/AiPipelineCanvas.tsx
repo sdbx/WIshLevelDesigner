@@ -1,0 +1,1166 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  Copy,
+  Database,
+  FilePlus2,
+  FileText,
+  Globe,
+  Image as ImageIcon,
+  Loader2,
+  Play,
+  Plus,
+  RotateCcw,
+  Scan,
+  SkipForward,
+  Trash2,
+  Wrench,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { v4 as uuidv4 } from 'uuid';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import { runAiPipelineNodeApi } from '../../lib/api';
+import type {
+  EntityType,
+  PipelineEdge,
+  PipelineNode,
+  PipelineNodeType,
+  PipelineRecord,
+} from '../../types/workspace';
+import { MentionEditor } from '../editor/MentionEditor';
+
+const GRID_STEP = 24;
+
+interface AiPipelineCanvasProps {
+  pipelineId: string;
+  pageContext: Record<string, unknown> | null;
+  onInspect: (type: EntityType, id: string) => void;
+  onOpenIdeaDoc: (docId: string, name: string) => void;
+}
+
+export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
+  pipelineId,
+  pageContext,
+  onInspect,
+  onOpenIdeaDoc,
+}) => {
+  const {
+    pipelines,
+    items,
+    attributes,
+    actions,
+    rooms,
+    files,
+    updatePipeline,
+    upsertFile,
+    updateIdeaDoc,
+  } = useWorkspace();
+
+  const pipeline: PipelineRecord = pipelines[pipelineId] || {
+    id: pipelineId,
+    nodes: [],
+    edges: [],
+  };
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [pan, setPan] = useState({ x: 48, y: 48 });
+  const [zoom, setZoom] = useState(1);
+  const panRef = useRef(pan);
+  const zoomRef = useRef(zoom);
+  panRef.current = pan;
+  zoomRef.current = zoom;
+
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [runningNodeIds, setRunningNodeIds] = useState<Record<string, boolean>>({});
+  const [warningMsg, setWarningMsg] = useState<string | null>(null);
+  const [copiedNodeId, setCopiedNodeId] = useState<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [dbPickVal, setDbPickVal] = useState('');
+
+  const [dragState, setDragState] = useState<
+    | { kind: 'pan'; startX: number; startY: number; origPanX: number; origPanY: number }
+    | { kind: 'node'; nodeId: string; startX: number; startY: number; origX: number; origY: number }
+    | { kind: 'wire'; sourceNodeId: string; startX: number; startY: number; curX: number; curY: number }
+    | null
+  >(null);
+
+  // Latest pipeline ref to avoid stale closures during multi-step runs
+  const pipelineRef = useRef(pipeline);
+  pipelineRef.current = pipeline;
+
+  const snap = (v: number) => Math.round(v / GRID_STEP) * GRID_STEP;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      // Allow scrolling inside textareas / mention editors without zooming canvas
+      if ((e.target as HTMLElement).closest('.mention-editor-content, textarea, select')) {
+        return;
+      }
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const mouseX = e.clientX - rect.left;
+      const mouseY = e.clientY - rect.top;
+      const curZoom = zoomRef.current;
+      const curPan = panRef.current;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const nextZoom = Math.min(1.8, Math.max(0.35, Number((curZoom * factor).toFixed(3))));
+      const worldX = (mouseX - curPan.x) / curZoom;
+      const worldY = (mouseY - curPan.y) / curZoom;
+      setZoom(nextZoom);
+      setPan({ x: mouseX - worldX * nextZoom, y: mouseY - worldY * nextZoom });
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
+  const toCanvasCoords = (clientX: number, clientY: number) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: (clientX - rect.left - pan.x) / zoom,
+      y: (clientY - rect.top - pan.y) / zoom,
+    };
+  };
+
+  const fitView = useCallback(() => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || pipeline.nodes.length === 0) {
+      setZoom(1);
+      setPan({ x: 48, y: 48 });
+      return;
+    }
+    const minX = Math.min(...pipeline.nodes.map((n) => n.x));
+    const minY = Math.min(...pipeline.nodes.map((n) => n.y));
+    const maxX = Math.max(...pipeline.nodes.map((n) => n.x + (n.width || 300)));
+    const maxY = Math.max(...pipeline.nodes.map((n) => n.y + 260));
+    const padding = 56;
+    const cw = Math.max(120, maxX - minX);
+    const ch = Math.max(120, maxY - minY);
+    const nextZoom = Math.min(
+      1.2,
+      Math.max(0.35, Math.min((rect.width - padding * 2) / cw, (rect.height - padding * 2) / ch))
+    );
+    setZoom(Number(nextZoom.toFixed(2)));
+    setPan({
+      x: Math.round((rect.width - cw * nextZoom) / 2 - minX * nextZoom),
+      y: Math.round((rect.height - ch * nextZoom) / 2 - minY * nextZoom),
+    });
+  }, [pipeline.nodes]);
+
+  const addNode = (type: PipelineNodeType, initialTitle?: string, initialContent?: string) => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    const offset = (pipeline.nodes.length % 5) * 24;
+    const cx = rect ? (rect.width / 2 - pan.x) / zoom - 150 + offset : 120 + offset;
+    const cy = rect ? (rect.height / 2 - pan.y) / zoom - 100 + offset : 120 + offset;
+
+    const defaults: Record<PipelineNodeType, { title: string; width: number }> = {
+      text: { title: '텍스트 / DB 입력', width: 288 },
+      ai: { title: `AI 프롬프트 ${pipeline.nodes.filter((n) => n.type === 'ai').length + 1}`, width: 336 },
+      'output-text': { title: '텍스트 출력', width: 312 },
+      'output-image': { title: '이미지 출력', width: 312 },
+    };
+
+    const node: PipelineNode = {
+      id: `pnode-${uuidv4().slice(0, 8)}`,
+      type,
+      title: initialTitle || defaults[type].title,
+      x: snap(cx),
+      y: snap(cy),
+      width: defaults[type].width,
+      content: initialContent || '',
+      allowDbWrite: type === 'ai',
+      allowWebSearch: false,
+    };
+
+    updatePipeline({
+      ...pipeline,
+      nodes: [...pipeline.nodes, node],
+    });
+  };
+
+  const handlePickDbEntity = (rawVal: string) => {
+    if (!rawVal) return;
+    const [type, id] = rawVal.split(':') as [EntityType, string];
+    if (type === 'item') {
+      const it = items.find((i) => i.id === id);
+      if (it) {
+        addNode(
+          'text',
+          `아이템: ${it.name}`,
+          `[[item:${it.id}]]\n가치: ${it.value}\n설명: ${it.description || ''}`
+        );
+      }
+    } else if (type === 'attr') {
+      const at = attributes.find((a) => a.id === id);
+      if (at) {
+        addNode(
+          'text',
+          `속성: ${at.name}`,
+          `[[attr:${at.id}]] (유형: ${at.type})\n설명: ${at.description || ''}`
+        );
+      }
+    } else if (type === 'action') {
+      const ac = actions.find((a) => a.id === id);
+      if (ac) {
+        addNode(
+          'text',
+          `행위: ${ac.name}`,
+          `[[action:${ac.id}]] (${ac.category})\n설명: ${ac.description || ''}`
+        );
+      }
+    } else if (type === 'room') {
+      const rm = rooms.find((r) => r.id === id);
+      if (rm) {
+        addNode(
+          'text',
+          `방: ${rm.name}`,
+          `[[room:${rm.id}]]\n배치 아이템 수: ${rm.itemIds.length}, 해법 수: ${rm.solutions?.length || 0}\n설명: ${rm.description || ''}`
+        );
+      }
+    }
+    setDbPickVal('');
+  };
+
+  const patchNode = (nodeId: string, patch: Partial<PipelineNode>) => {
+    const cur = pipelineRef.current;
+    updatePipeline({
+      ...cur,
+      nodes: cur.nodes.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
+    });
+  };
+
+  const removeNode = (nodeId: string) => {
+    const cur = pipelineRef.current;
+    updatePipeline({
+      ...cur,
+      nodes: cur.nodes.filter((n) => n.id !== nodeId),
+      edges: cur.edges.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId),
+    });
+  };
+
+  const removeEdge = (edgeId: string) => {
+    const cur = pipelineRef.current;
+    updatePipeline({
+      ...cur,
+      edges: cur.edges.filter((e) => e.id !== edgeId),
+    });
+    if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+  };
+
+  const getPortPosition = (node: PipelineNode, side: 'in' | 'out') => {
+    const w = node.width || 300;
+    return {
+      x: side === 'in' ? node.x : node.x + w,
+      y: node.y + 44,
+    };
+  };
+
+  const completeWire = (targetNodeId: string) => {
+    if (!dragState || dragState.kind !== 'wire') return;
+    if (dragState.sourceNodeId === targetNodeId) {
+      setDragState(null);
+      return;
+    }
+    const cur = pipelineRef.current;
+    const exists = cur.edges.some(
+      (e) => e.sourceNodeId === dragState.sourceNodeId && e.targetNodeId === targetNodeId
+    );
+    if (!exists) {
+      const nextEdge: PipelineEdge = {
+        id: `pedge-${uuidv4().slice(0, 8)}`,
+        sourceNodeId: dragState.sourceNodeId,
+        targetNodeId,
+      };
+      updatePipeline({ ...cur, edges: [...cur.edges, nextEdge] });
+    }
+    setDragState(null);
+  };
+
+  // Helper: execute a single node given mutable node state map
+  const executeSingleNodeWithState = async (
+    node: PipelineNode,
+    nodeStateMap: Map<string, PipelineNode>,
+    edges: PipelineEdge[]
+  ): Promise<PipelineNode> => {
+    const incoming = edges
+      .filter((e) => e.targetNodeId === node.id)
+      .map((e) => nodeStateMap.get(e.sourceNodeId))
+      .filter((n): n is PipelineNode => Boolean(n));
+
+    if (node.type === 'text') {
+      const updated: PipelineNode = {
+        ...node,
+        cachedOutput: node.content,
+        cachedAt: new Date().toISOString(),
+      };
+      nodeStateMap.set(node.id, updated);
+      return updated;
+    }
+
+    if (node.type === 'output-text' || node.type === 'output-image') {
+      const texts = incoming
+        .map((n) => (n.type === 'text' ? n.content : n.cachedOutput || ''))
+        .filter(Boolean);
+      const imageUrl = incoming.map((n) => n.cachedImageUrl).find(Boolean);
+      const updated: PipelineNode = {
+        ...node,
+        cachedOutput: texts.join('\n\n---\n\n'),
+        cachedImageUrl: imageUrl,
+        cachedAt: new Date().toISOString(),
+      };
+      nodeStateMap.set(node.id, updated);
+      return updated;
+    }
+
+    // AI node
+    const upstreamInputs = incoming.map((src) => ({
+      label: src.title,
+      content: src.type === 'text' ? src.content : src.cachedOutput || '',
+    }));
+
+    const downstreamNodes = edges
+      .filter((e) => e.sourceNodeId === node.id)
+      .map((e) => nodeStateMap.get(e.targetNodeId))
+      .filter((n): n is PipelineNode => Boolean(n));
+
+    const wantsImage = downstreamNodes.some((n) => n.type === 'output-image');
+
+    const res = await runAiPipelineNodeApi({
+      prompt: node.content,
+      upstreamInputs,
+      pageContext,
+      allowDbWrite: Boolean(node.allowDbWrite),
+      allowWebSearch: Boolean(node.allowWebSearch),
+      outputMode: wantsImage ? 'image' : 'text',
+    });
+
+    const updated: PipelineNode = {
+      ...node,
+      cachedOutput: res.text,
+      cachedImageUrl: res.imageUrl,
+      cachedAt: new Date().toISOString(),
+      lastToolLogs: res.toolLogs,
+    };
+    nodeStateMap.set(node.id, updated);
+
+    // Propagate immediately to connected output-text / output-image nodes
+    for (const dst of downstreamNodes) {
+      if (dst.type === 'output-text' || dst.type === 'output-image') {
+        await executeSingleNodeWithState(dst, nodeStateMap, edges);
+      }
+    }
+
+    return updated;
+  };
+
+  const commitNodeStateMap = (nodeStateMap: Map<string, PipelineNode>) => {
+    const cur = pipelineRef.current;
+    updatePipeline({
+      ...cur,
+      nodes: cur.nodes.map((n) => nodeStateMap.get(n.id) || n),
+    });
+  };
+
+  // "이것만 실행": requires all upstream nodes to have cached results
+  const handleRunOnlyThis = async (targetNodeId: string) => {
+    setWarningMsg(null);
+    const cur = pipelineRef.current;
+    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
+    const target = nodeMap.get(targetNodeId);
+    if (!target) return;
+
+    // Find all ancestor nodes and verify cache
+    const missingCacheNames: string[] = [];
+    const visited = new Set<string>();
+    const checkAncestors = (id: string) => {
+      for (const edge of cur.edges) {
+        if (edge.targetNodeId === id && !visited.has(edge.sourceNodeId)) {
+          visited.add(edge.sourceNodeId);
+          const src = nodeMap.get(edge.sourceNodeId);
+          if (src) {
+            if (src.type === 'ai' && !src.cachedOutput) {
+              missingCacheNames.push(src.title);
+            } else if (src.type === 'text' && !src.content.trim()) {
+              missingCacheNames.push(`${src.title}(비어있음)`);
+            }
+            checkAncestors(src.id);
+          }
+        }
+      }
+    };
+    checkAncestors(targetNodeId);
+
+    if (missingCacheNames.length > 0) {
+      setWarningMsg(
+        `이전 노드(${missingCacheNames.join(', ')})의 캐시된 결과가 없습니다. '여기까지 실행'을 눌러 전체 플로우를 먼저 실행해주세요.`
+      );
+      return;
+    }
+
+    setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: true }));
+    try {
+      await executeSingleNodeWithState(target, nodeMap, cur.edges);
+      commitNodeStateMap(nodeMap);
+    } catch (err) {
+      setWarningMsg(err instanceof Error ? err.message : '노드 실행 중 오류가 발생했습니다.');
+    } finally {
+      setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: false }));
+    }
+  };
+
+  // "여기까지 실행": topological execution of all upstream dependencies -> targetNode
+  const handleRunUpToHere = async (targetNodeId: string) => {
+    setWarningMsg(null);
+    const cur = pipelineRef.current;
+    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
+    if (!nodeMap.has(targetNodeId)) return;
+
+    const order: string[] = [];
+    const state = new Map<string, 'visiting' | 'visited'>();
+    let hasCycle = false;
+
+    const dfs = (id: string) => {
+      const s = state.get(id);
+      if (s === 'visited') return;
+      if (s === 'visiting') {
+        hasCycle = true;
+        return;
+      }
+      state.set(id, 'visiting');
+      for (const edge of cur.edges) {
+        if (edge.targetNodeId === id) {
+          dfs(edge.sourceNodeId);
+        }
+      }
+      state.set(id, 'visited');
+      order.push(id);
+    };
+    dfs(targetNodeId);
+
+    if (hasCycle) {
+      setWarningMsg('파이프라인에 순환 연결(Cycle)이 있어 실행할 수 없습니다.');
+      return;
+    }
+
+    try {
+      for (const nid of order) {
+        const node = nodeMap.get(nid);
+        if (!node) continue;
+        setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
+        try {
+          await executeSingleNodeWithState(node, nodeMap, cur.edges);
+          commitNodeStateMap(nodeMap);
+        } finally {
+          setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
+        }
+      }
+    } catch (err) {
+      setWarningMsg(err instanceof Error ? err.message : '파이프라인 실행 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handleRunAll = async () => {
+    setWarningMsg(null);
+    const cur = pipelineRef.current;
+    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
+    const order: string[] = [];
+    const visited = new Set<string>();
+
+    const dfs = (id: string) => {
+      if (visited.has(id)) return;
+      visited.add(id);
+      for (const edge of cur.edges) {
+        if (edge.targetNodeId === id) dfs(edge.sourceNodeId);
+      }
+      order.push(id);
+    };
+    for (const n of cur.nodes) dfs(n.id);
+
+    try {
+      for (const nid of order) {
+        const node = nodeMap.get(nid);
+        if (!node) continue;
+        setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
+        try {
+          await executeSingleNodeWithState(node, nodeMap, cur.edges);
+          commitNodeStateMap(nodeMap);
+        } finally {
+          setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
+        }
+      }
+    } catch (err) {
+      setWarningMsg(err instanceof Error ? err.message : '전체 실행 중 오류가 발생했습니다.');
+    }
+  };
+
+  const saveOutputAsIdeaDoc = (node: PipelineNode) => {
+    const content = node.cachedOutput || '';
+    if (!content) return;
+    const newId = `file-idea-${uuidv4().slice(0, 8)}`;
+    const docName = `${node.title} 결과`;
+    upsertFile({
+      id: newId,
+      parentId: null,
+      name: docName,
+      type: 'idea',
+      order: files.length,
+      createdAt: new Date().toISOString(),
+    });
+    updateIdeaDoc(newId, content);
+    onOpenIdeaDoc(newId, docName);
+  };
+
+  const nodeMap = useMemo(
+    () => new Map(pipeline.nodes.map((n) => [n.id, n])),
+    [pipeline.nodes]
+  );
+
+  const minorStep = GRID_STEP * zoom;
+  const majorStep = 240 * zoom;
+
+  return (
+    <div
+      className="h-full flex flex-col bg-[#f8fafc] select-none"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Delete' && selectedEdgeId) {
+          removeEdge(selectedEdgeId);
+        }
+      }}
+    >
+      {/* Toolbar */}
+      <div className="px-4 py-2 bg-white border-b border-[#d0d7de] flex flex-wrap items-center justify-between gap-2 shrink-0 z-10">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => addNode('text')}
+            className="px-2.5 py-1.5 bg-slate-50 hover:bg-slate-100 text-slate-800 border border-[#d0d7de] text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5 text-slate-600" />
+            + 텍스트 노드
+          </button>
+          <button
+            type="button"
+            onClick={() => addNode('ai')}
+            className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            + AI 노드
+          </button>
+          <button
+            type="button"
+            onClick={() => addNode('output-text')}
+            className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <FilePlus2 className="w-3.5 h-3.5" />
+            + 텍스트 출력
+          </button>
+          <button
+            type="button"
+            onClick={() => addNode('output-image')}
+            className="px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            + 이미지 출력
+          </button>
+
+          <select
+            value={dbPickVal}
+            onChange={(e) => handlePickDbEntity(e.target.value)}
+            className="px-2 py-1.5 text-xs bg-white border border-[#d0d7de] rounded-lg max-w-[190px]"
+          >
+            <option value="">+ DB 요소 꺼내 배치...</option>
+            <optgroup label="방 (Rooms)">
+              {rooms.map((r) => (
+                <option key={r.id} value={`room:${r.id}`}>
+                  [방] {r.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="아이템 (Items)">
+              {items.map((i) => (
+                <option key={i.id} value={`item:${i.id}`}>
+                  [아이템] {i.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="행위 (Actions)">
+              {actions.map((a) => (
+                <option key={a.id} value={`action:${a.id}`}>
+                  [행위] {a.name}
+                </option>
+              ))}
+            </optgroup>
+            <optgroup label="속성 (Attributes)">
+              {attributes.map((at) => (
+                <option key={at.id} value={`attr:${at.id}`}>
+                  [속성] {at.name}
+                </option>
+              ))}
+            </optgroup>
+          </select>
+
+          <button
+            type="button"
+            onClick={handleRunAll}
+            className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            전체 실행
+          </button>
+
+          {selectedEdgeId && (
+            <button
+              type="button"
+              onClick={() => removeEdge(selectedEdgeId)}
+              className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              연결선 삭제
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1.5 text-xs text-[#57606a]">
+          <button
+            type="button"
+            onClick={fitView}
+            className="px-2 py-1.5 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <Scan className="w-3.5 h-3.5" />
+            맞추기
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.1).toFixed(2))))}
+            className="p-1.5 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] cursor-pointer"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <span className="w-11 text-center font-mono text-[11px]">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(1.8, Number((z + 0.1).toFixed(2))))}
+            className="p-1.5 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] cursor-pointer"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(1);
+              setPan({ x: 48, y: 48 });
+            }}
+            className="p-1.5 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Warning Banner */}
+      {warningMsg && (
+        <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-3 shrink-0 z-10">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>{warningMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setWarningMsg(null)}
+            className="p-0.5 rounded hover:bg-amber-200/60 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Grid Canvas */}
+      <div
+        ref={containerRef}
+        onContextMenu={(e) => e.preventDefault()}
+        onPointerDown={(e) => {
+          if (
+            e.button === 2 ||
+            e.button === 1 ||
+            e.target === containerRef.current ||
+            (e.target as HTMLElement).dataset.canvasBg
+          ) {
+            setSelectedEdgeId(null);
+            setDragState({
+              kind: 'pan',
+              startX: e.clientX,
+              startY: e.clientY,
+              origPanX: pan.x,
+              origPanY: pan.y,
+            });
+          }
+        }}
+        onPointerMove={(e) => {
+          if (!dragState) return;
+          if (dragState.kind === 'pan') {
+            setPan({
+              x: dragState.origPanX + (e.clientX - dragState.startX),
+              y: dragState.origPanY + (e.clientY - dragState.startY),
+            });
+          } else if (dragState.kind === 'node') {
+            const dx = (e.clientX - dragState.startX) / zoom;
+            const dy = (e.clientY - dragState.startY) / zoom;
+            patchNode(dragState.nodeId, {
+              x: snap(dragState.origX + dx),
+              y: snap(dragState.origY + dy),
+            });
+          } else if (dragState.kind === 'wire') {
+            const pt = toCanvasCoords(e.clientX, e.clientY);
+            setDragState({ ...dragState, curX: pt.x, curY: pt.y });
+          }
+        }}
+        onPointerUp={() => setDragState(null)}
+        style={{
+          backgroundColor: '#f8fafc',
+          backgroundImage: [
+            `linear-gradient(to right, rgba(148,163,184,0.22) 1px, transparent 1px)`,
+            `linear-gradient(to bottom, rgba(148,163,184,0.22) 1px, transparent 1px)`,
+            `linear-gradient(to right, rgba(148,163,184,0.10) 1px, transparent 1px)`,
+            `linear-gradient(to bottom, rgba(148,163,184,0.10) 1px, transparent 1px)`,
+          ].join(','),
+          backgroundSize: `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`,
+          backgroundPosition: `${pan.x}px ${pan.y}px`,
+        }}
+        className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
+      >
+        <div
+          data-canvas-bg="true"
+          style={{
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+            transformOrigin: '0 0',
+          }}
+          className="absolute inset-0"
+        >
+          {/* SVG Wires */}
+          <svg
+            data-canvas-bg="true"
+            className="overflow-visible absolute top-0 left-0 w-1 h-1 pointer-events-none"
+          >
+            {pipeline.edges.map((edge) => {
+              const src = nodeMap.get(edge.sourceNodeId);
+              const dst = nodeMap.get(edge.targetNodeId);
+              if (!src || !dst) return null;
+              const p1 = getPortPosition(src, 'out');
+              const p2 = getPortPosition(dst, 'in');
+              const dx = Math.max(60, Math.abs(p2.x - p1.x) * 0.45);
+              const pathD = `M ${p1.x} ${p1.y} C ${p1.x + dx} ${p1.y}, ${p2.x - dx} ${p2.y}, ${p2.x} ${p2.y}`;
+              const selected = selectedEdgeId === edge.id;
+
+              return (
+                <g key={edge.id} className="pointer-events-auto cursor-pointer">
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={14}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                    }}
+                  />
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={selected ? '#dc2626' : '#3b82f6'}
+                    strokeWidth={selected ? 3.5 : 2.5}
+                    strokeLinecap="round"
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                    }}
+                  />
+                </g>
+              );
+            })}
+
+            {dragState?.kind === 'wire' && (
+              <line
+                x1={dragState.startX}
+                y1={dragState.startY}
+                x2={dragState.curX}
+                y2={dragState.curY}
+                stroke="#2563eb"
+                strokeWidth={2.5}
+                strokeDasharray="6 4"
+              />
+            )}
+          </svg>
+
+          {/* Empty state guide */}
+          {pipeline.nodes.length === 0 && (
+            <div className="absolute left-12 top-12 w-96 bg-white/90 border border-[#d0d7de] rounded-xl p-5 shadow-sm text-xs text-[#57606a] space-y-2 pointer-events-none">
+              <p className="font-bold text-sm text-[#1f2328]">AI 파이프라인 캔버스</p>
+              <p>1. 상단에서 <strong>+ 텍스트 노드</strong> 또는 <strong>+ DB 요소 꺼내 배치</strong>로 입력을 만드세요.</p>
+              <p>2. <strong>+ AI 노드</strong>를 추가하고 노드의 오른쪽 포트를 드래그해 서로 연결하세요.</p>
+              <p>3. <strong>+ 텍스트 출력</strong> / <strong>+ 이미지 출력</strong>에 연결한 뒤 <strong>여기까지 실행</strong> 또는 <strong>이것만 실행</strong>으로 결과를 확인하세요.</p>
+            </div>
+          )}
+
+          {/* Pipeline Nodes */}
+          {pipeline.nodes.map((node) => {
+            const isRunning = !!runningNodeIds[node.id];
+            const headerColors: Record<PipelineNodeType, string> = {
+              text: 'bg-slate-50 border-slate-200 text-slate-800',
+              ai: 'bg-blue-50 border-blue-200 text-blue-900',
+              'output-text': 'bg-emerald-50 border-emerald-200 text-emerald-900',
+              'output-image': 'bg-purple-50 border-purple-200 text-purple-900',
+            };
+
+            return (
+              <div
+                key={node.id}
+                style={{ left: node.x, top: node.y, width: node.width || 300 }}
+                onPointerDown={(e) => {
+                  if (e.button === 2) return;
+                  if (
+                    (e.target as HTMLElement).closest(
+                      'input, textarea, select, button, .mention-editor-content'
+                    )
+                  ) {
+                    return;
+                  }
+                  e.stopPropagation();
+                  setDragState({
+                    kind: 'node',
+                    nodeId: node.id,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origX: node.x,
+                    origY: node.y,
+                  });
+                }}
+                className="absolute bg-white rounded-xl border border-[#d0d7de] shadow-md flex flex-col"
+              >
+                {/* Header */}
+                <div
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || (e.target as HTMLElement).closest('input, button')) return;
+                    e.stopPropagation();
+                    setDragState({
+                      kind: 'node',
+                      nodeId: node.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: node.x,
+                      origY: node.y,
+                    });
+                  }}
+                  className={`px-3 py-2 border-b rounded-t-xl flex items-center justify-between gap-2 cursor-move ${headerColors[node.type]}`}
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    {node.type === 'text' && <FileText className="w-3.5 h-3.5 shrink-0" />}
+                    {node.type === 'ai' && <Bot className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
+                    {node.type === 'output-text' && (
+                      <FilePlus2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    )}
+                    {node.type === 'output-image' && (
+                      <ImageIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />
+                    )}
+                    <input
+                      type="text"
+                      value={node.title}
+                      onChange={(e) => patchNode(node.id, { title: e.target.value })}
+                      className="font-bold text-xs bg-transparent border border-transparent hover:border-black/15 focus:border-blue-500 focus:bg-white rounded px-1 py-0.5 min-w-0 flex-1 focus:outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeNode(node.id)}
+                    className="p-0.5 rounded hover:bg-black/10 text-[#656d76] cursor-pointer"
+                    title="노드 삭제"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="p-3 space-y-2.5 text-xs select-text">
+                  {node.type === 'text' && (
+                    <MentionEditor
+                      value={node.content}
+                      onChange={(content) => patchNode(node.id, { content })}
+                      minHeight="90px"
+                      compact
+                      placeholder="텍스트 입력 또는 / 로 DB 객체 연결..."
+                      onSelectEntity={onInspect}
+                    />
+                  )}
+
+                  {node.type === 'ai' && (
+                    <>
+                      <MentionEditor
+                        value={node.content}
+                        onChange={(content) => patchNode(node.id, { content })}
+                        minHeight="84px"
+                        compact
+                        placeholder="AI 프롬프트 입력 (/ 로 대상 방·아이템·행위 지정 가능)..."
+                        onSelectEntity={onInspect}
+                      />
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNode(node.id, { allowDbWrite: !node.allowDbWrite })
+                          }
+                          className={`px-2 py-0.5 rounded-full border flex items-center gap-1 cursor-pointer ${
+                            node.allowDbWrite
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-medium'
+                              : 'bg-white border-[#d0d7de] text-[#656d76]'
+                          }`}
+                        >
+                          <Database className="w-3 h-3" />
+                          DB 수정 {node.allowDbWrite ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchNode(node.id, { allowWebSearch: !node.allowWebSearch })
+                          }
+                          className={`px-2 py-0.5 rounded-full border flex items-center gap-1 cursor-pointer ${
+                            node.allowWebSearch
+                              ? 'bg-amber-50 border-amber-300 text-amber-800 font-medium'
+                              : 'bg-white border-[#d0d7de] text-[#656d76]'
+                          }`}
+                        >
+                          <Globe className="w-3 h-3" />
+                          외부 검색 {node.allowWebSearch ? 'ON' : 'OFF'}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 pt-1 border-t border-[#eaeef2]">
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => handleRunOnlyThis(node.id)}
+                          className="flex-1 px-2 py-1.5 rounded-lg border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] font-semibold text-[#1f2328] flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          title="이전 노드의 캐시된 결과로 이 노드만 실행"
+                        >
+                          {isRunning ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <SkipForward className="w-3 h-3 text-blue-600" />
+                          )}
+                          이것만 실행
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => handleRunUpToHere(node.id)}
+                          className="flex-1 px-2 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-50"
+                          title="연결된 이전 노드부터 이 노드까지 전부 실행"
+                        >
+                          {isRunning ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Play className="w-3 h-3" />
+                          )}
+                          여기까지 실행
+                        </button>
+                      </div>
+
+                      {/* Cached Output Status */}
+                      {node.cachedOutput && (
+                        <div className="p-2 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] space-y-1">
+                          <div className="flex items-center justify-between text-[10px] text-[#656d76]">
+                            <span className="font-semibold text-emerald-700">
+                              캐시됨 ({node.cachedAt ? new Date(node.cachedAt).toLocaleTimeString() : ''})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                patchNode(node.id, {
+                                  cachedOutput: undefined,
+                                  cachedImageUrl: undefined,
+                                  cachedAt: undefined,
+                                  lastToolLogs: undefined,
+                                })
+                              }
+                              className="hover:text-red-600 cursor-pointer"
+                            >
+                              캐시 비우기
+                            </button>
+                          </div>
+                          <div className="text-[11px] text-[#1f2328] line-clamp-3 whitespace-pre-wrap">
+                            {node.cachedOutput}
+                          </div>
+                          {node.lastToolLogs && node.lastToolLogs.length > 0 && (
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              {node.lastToolLogs.map((tl, idx) => (
+                                <span
+                                  key={idx}
+                                  className="px-1.5 py-0.5 rounded bg-white border border-[#e5e7eb] text-[9px] text-[#57606a] inline-flex items-center gap-0.5"
+                                >
+                                  <Wrench className="w-2.5 h-2.5 text-blue-600" />
+                                  {tl.summary}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {node.type === 'output-text' && (
+                    <>
+                      <div className="min-h-[96px] max-h-60 overflow-y-auto p-2.5 rounded-lg bg-[#f9fafb] border border-[#e5e7eb] text-xs whitespace-pre-wrap text-[#1f2328]">
+                        {node.cachedOutput || (
+                          <span className="text-[#8c959f]">
+                            연결된 AI 노드를 실행하면 텍스트 결과가 여기에 표시됩니다.
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleRunUpToHere(node.id)}
+                          className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          실행
+                        </button>
+                        {node.cachedOutput && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard.writeText(node.cachedOutput!);
+                                setCopiedNodeId(node.id);
+                                setTimeout(() => setCopiedNodeId(null), 1500);
+                              }}
+                              className="px-2 py-1 rounded border border-[#d0d7de] hover:bg-[#f6f8fa] text-[11px] flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedNodeId === node.id ? (
+                                <Check className="w-3 h-3 text-emerald-600" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              복사
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => saveOutputAsIdeaDoc(node)}
+                              className="ml-auto px-2 py-1 rounded border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                            >
+                              <Plus className="w-3 h-3" />
+                              문서로 저장
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {node.type === 'output-image' && (
+                    <>
+                      <div className="min-h-[140px] rounded-lg bg-[#f9fafb] border border-[#e5e7eb] flex items-center justify-center overflow-hidden p-2">
+                        {node.cachedImageUrl ? (
+                          <img
+                            src={node.cachedImageUrl}
+                            alt={node.title}
+                            onClick={() => setLightboxUrl(node.cachedImageUrl!)}
+                            className="max-h-56 w-full object-contain cursor-zoom-in rounded"
+                          />
+                        ) : (
+                          <span className="text-[11px] text-[#8c959f] text-center px-3">
+                            AI 노드를 연결해 실행하면 생성된 도식/이미지가 표시됩니다.
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={() => handleRunUpToHere(node.id)}
+                          className="px-2 py-1 rounded bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Play className="w-3 h-3" />
+                          실행
+                        </button>
+                        {node.cachedImageUrl && (
+                          <a
+                            href={node.cachedImageUrl}
+                            download
+                            className="text-[11px] text-blue-600 hover:underline"
+                          >
+                            이미지 다운로드
+                          </a>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Input Port (Left) — all except pure text source? Actually any node can receive inputs except text if desired, let's allow on ai, output-text, output-image */}
+                {node.type !== 'text' && (
+                  <div
+                    style={{ left: -9, top: 35 }}
+                    title="입력 포트 (여기로 연결)"
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      completeWire(node.id);
+                    }}
+                    className="absolute w-[18px] h-[18px] rounded-full bg-slate-600 border-2 border-white shadow hover:scale-125 hover:bg-blue-600 transition-transform cursor-pointer flex items-center justify-center"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                  </div>
+                )}
+
+                {/* Output Port (Right) — text and ai nodes */}
+                {(node.type === 'text' || node.type === 'ai') && (
+                  <div
+                    style={{ right: -9, top: 35 }}
+                    title="출력 포트 (드래그하여 다음 노드에 연결)"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      const pt = getPortPosition(node, 'out');
+                      setDragState({
+                        kind: 'wire',
+                        sourceNodeId: node.id,
+                        startX: pt.x,
+                        startY: pt.y,
+                        curX: pt.x,
+                        curY: pt.y,
+                      });
+                    }}
+                    className="absolute w-[18px] h-[18px] rounded-full bg-blue-600 border-2 border-white shadow hover:scale-125 hover:bg-indigo-600 transition-transform cursor-crosshair flex items-center justify-center"
+                  >
+                    <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {lightboxUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6"
+          onClick={() => setLightboxUrl(null)}
+        >
+          <img
+            src={lightboxUrl}
+            alt="확대 이미지"
+            className="max-w-full max-h-full rounded-lg bg-white p-2 shadow-2xl"
+          />
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,10 +1,13 @@
 import React, { useRef, useState } from 'react';
 import {
+  Bot,
   Compass,
   Download,
+  History,
   KeyRound,
   LogOut,
   PanelRight,
+  Settings,
   Upload,
   Wifi,
   WifiOff,
@@ -13,14 +16,20 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { InviteModal } from '../InviteModal';
 
 interface TopBarProps {
-  inspectorOpen: boolean;
+  rightPanelMode: 'none' | 'inspector' | 'ai-chat';
   onToggleInspector: () => void;
+  onToggleAiChat: () => void;
+  onOpenHistory: () => void;
+  onOpenAiSettings: () => void;
   onLogout: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
-  inspectorOpen,
+  rightPanelMode,
   onToggleInspector,
+  onToggleAiChat,
+  onOpenHistory,
+  onOpenAiSettings,
   onLogout,
 }) => {
   const {
@@ -141,6 +150,40 @@ export const TopBar: React.FC<TopBarProps> = ({
 
           <button
             type="button"
+            onClick={onOpenHistory}
+            className="px-2 py-1 rounded-md bg-white hover:bg-[#eaeef2] border border-[#d0d7de] text-[11px] font-medium text-[#1f2328] flex items-center gap-1 cursor-pointer"
+            title="수정 히스토리 & 롤백"
+          >
+            <History className="w-3.5 h-3.5 text-[#57606a]" />
+            <span className="hidden md:inline">히스토리</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenAiSettings}
+            className="px-2 py-1 rounded-md bg-white hover:bg-[#eaeef2] border border-[#d0d7de] text-[11px] font-medium text-[#1f2328] flex items-center gap-1 cursor-pointer"
+            title="Codex 구독 / AI 설정"
+          >
+            <Settings className="w-3.5 h-3.5 text-[#57606a]" />
+            <span className="hidden lg:inline">AI 설정</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleAiChat}
+            className={`px-2 py-1 rounded-md border text-[11px] font-semibold flex items-center gap-1 cursor-pointer ${
+              rightPanelMode === 'ai-chat'
+                ? 'bg-blue-600 border-blue-600 text-white'
+                : 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700'
+            }`}
+            title="AI 챗봇 열기/닫기"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">AI 챗봇</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowInvites(true)}
             className="px-2 py-1 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-200 text-[11px] font-medium text-amber-800 flex items-center gap-1 cursor-pointer"
           >
@@ -152,7 +195,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             onClick={onToggleInspector}
             className={`p-1.5 rounded-md border text-xs cursor-pointer ${
-              inspectorOpen
+              rightPanelMode === 'inspector'
                 ? 'bg-blue-50 border-blue-300 text-blue-700'
                 : 'bg-white border-[#d0d7de] text-[#57606a] hover:bg-[#eaeef2]'
             }`}

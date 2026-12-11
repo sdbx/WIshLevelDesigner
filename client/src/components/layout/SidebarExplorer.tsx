@@ -13,6 +13,7 @@ import {
   Pencil,
   Sparkles,
   Trash2,
+  Workflow,
   Zap,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
@@ -63,7 +64,9 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
         ? '새 폴더'
         : type === 'idea'
           ? '새 아이디어 문서'
-          : '새 레벨디자인 맵';
+          : type === 'pipeline'
+            ? '새 AI 파이프라인'
+            : '새 레벨디자인 맵';
 
     const node: FileNode = {
       id,
@@ -130,7 +133,8 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
       const isOpen = !!expandedFolders[node.id];
       const isActive =
         (node.type === 'idea' && activeTabKind === 'idea' && activeResourceId === node.id) ||
-        (node.type === 'levelmap' && activeTabKind === 'levelmap' && activeResourceId === node.id);
+        (node.type === 'levelmap' && activeTabKind === 'levelmap' && activeResourceId === node.id) ||
+        (node.type === 'pipeline' && activeTabKind === 'pipeline' && activeResourceId === node.id);
 
       return (
         <div key={node.id}>
@@ -183,6 +187,8 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
               </>
             ) : node.type === 'levelmap' ? (
               <MapIcon className="w-3.5 h-3.5 text-purple-600 shrink-0 ml-4" />
+            ) : node.type === 'pipeline' ? (
+              <Workflow className="w-3.5 h-3.5 text-indigo-600 shrink-0 ml-4" />
             ) : (
               <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0 ml-4" />
             )}
@@ -326,6 +332,14 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
             탐색기 (Explorer)
           </span>
           <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => createEntry('pipeline')}
+              className="p-1 rounded hover:bg-[#eaeef2] text-indigo-600 cursor-pointer"
+              title="새 AI 파이프라인"
+            >
+              <Workflow className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => createEntry('levelmap')}

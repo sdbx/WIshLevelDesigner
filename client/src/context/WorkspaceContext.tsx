@@ -11,6 +11,7 @@ import type {
   ItemRecord,
   LevelMapRecord,
   PeerAwareness,
+  PipelineRecord,
   RoomRecord,
 } from '../types/workspace';
 import { computeBacklinks, type WorkspaceSnapshot } from '../lib/backlinks';
@@ -38,6 +39,7 @@ interface WorkspaceContextValue extends WorkspaceSnapshot {
   deleteFileRecursive: (id: string) => void;
   updateIdeaDoc: (id: string, content: string) => void;
   updateLevelMap: (map: LevelMapRecord) => void;
+  updatePipeline: (pipeline: PipelineRecord) => void;
   getEntityName: (type: EntityType, id: string) => string;
   getBacklinks: (type: EntityType, id: string) => ReturnType<typeof computeBacklinks>;
   exportWorkspaceJson: () => string;
@@ -75,6 +77,7 @@ export const WorkspaceProvider: React.FC<{
     files: [],
     ideaDocs: {},
     levelMaps: {},
+    pipelines: {},
   });
 
   useEffect(() => {
@@ -99,6 +102,7 @@ export const WorkspaceProvider: React.FC<{
         files: mapToArray(doc.getMap<FileNode>('files')),
         ideaDocs: mapToRecord(doc.getMap<IdeaDocRecord>('ideaDocs')),
         levelMaps: mapToRecord(doc.getMap<LevelMapRecord>('levelMaps')),
+        pipelines: mapToRecord(doc.getMap<PipelineRecord>('pipelines')),
       });
     };
 
@@ -277,6 +281,13 @@ export const WorkspaceProvider: React.FC<{
           annotations: [],
         });
       }
+      if (file.type === 'pipeline' && !doc.getMap('pipelines').has(file.id)) {
+        doc.getMap<PipelineRecord>('pipelines').set(file.id, {
+          id: file.id,
+          nodes: [],
+          edges: [],
+        });
+      }
     });
   }, []);
 
@@ -301,6 +312,7 @@ export const WorkspaceProvider: React.FC<{
         filesMap.delete(delId);
         doc.getMap('ideaDocs').delete(delId);
         doc.getMap('levelMaps').delete(delId);
+        doc.getMap('pipelines').delete(delId);
       }
     });
   }, []);
@@ -318,6 +330,14 @@ export const WorkspaceProvider: React.FC<{
     if (!doc) return;
     doc.transact(() => {
       doc.getMap<LevelMapRecord>('levelMaps').set(map.id, map);
+    });
+  }, []);
+
+  const updatePipeline = useCallback((pipeline: PipelineRecord) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap<PipelineRecord>('pipelines').set(pipeline.id, pipeline);
     });
   }, []);
 
@@ -387,6 +407,14 @@ export const WorkspaceProvider: React.FC<{
           m.set(k, v);
         }
       }
+
+      if (parsed.pipelines && typeof parsed.pipelines === 'object') {
+        const m = doc.getMap<PipelineRecord>('pipelines');
+        Array.from(m.keys()).forEach((k) => m.delete(k));
+        for (const [k, v] of Object.entries(parsed.pipelines)) {
+          m.set(k, v);
+        }
+      }
     });
   }, []);
 
@@ -410,6 +438,7 @@ export const WorkspaceProvider: React.FC<{
       deleteFileRecursive,
       updateIdeaDoc,
       updateLevelMap,
+      updatePipeline,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,
@@ -434,6 +463,7 @@ export const WorkspaceProvider: React.FC<{
       deleteFileRecursive,
       updateIdeaDoc,
       updateLevelMap,
+      updatePipeline,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,

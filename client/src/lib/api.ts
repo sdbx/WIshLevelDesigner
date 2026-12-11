@@ -1,4 +1,13 @@
-import type { AuthUser, InviteCodeInfo } from '../types/workspace';
+import type {
+  AiSettings,
+  AiToolLog,
+  AuthUser,
+  BrowserLoginSession,
+  CodexStatusInfo,
+  DeviceAuthSession,
+  HistorySnapshotItem,
+  InviteCodeInfo,
+} from '../types/workspace';
 
 const TOKEN_STORAGE_KEY = 'wishwalk_jwt_token';
 
@@ -94,4 +103,114 @@ export async function uploadImageFile(file: File): Promise<string> {
     body: form,
   });
   return res.url;
+}
+
+// History & Rollback APIs
+export async function fetchWorkspaceHistory(): Promise<HistorySnapshotItem[]> {
+  const res = await apiFetch<{ history: HistorySnapshotItem[] }>('/api/history');
+  return res.history;
+}
+
+export async function createWorkspaceCheckpoint(summary: string): Promise<HistorySnapshotItem> {
+  return apiFetch<HistorySnapshotItem>('/api/history/checkpoint', {
+    method: 'POST',
+    body: JSON.stringify({ summary }),
+  });
+}
+
+export async function rollbackWorkspaceHistory(id: string): Promise<{
+  ok: boolean;
+  restoredId: string;
+  restoredSummary: string;
+  preBackupId: string;
+}> {
+  return apiFetch(`/api/history/${encodeURIComponent(id)}/rollback`, {
+    method: 'POST',
+  });
+}
+
+// AI & Codex APIs
+export async function fetchAiSettings(): Promise<{
+  settings: AiSettings;
+  codexStatus: CodexStatusInfo;
+}> {
+  return apiFetch('/api/ai/settings');
+}
+
+export async function saveAiSettings(patch: {
+  model?: string;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  authMode?: 'codex' | 'apikey';
+  openaiApiKey?: string;
+}): Promise<{ settings: AiSettings; codexStatus: CodexStatusInfo }> {
+  return apiFetch('/api/ai/settings', {
+    method: 'POST',
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function startCodexDeviceLoginApi(): Promise<{ session: DeviceAuthSession }> {
+  return apiFetch('/api/ai/codex/device-login', { method: 'POST' });
+}
+
+export async function pollCodexDeviceLoginApi(): Promise<{
+  session: DeviceAuthSession | null;
+  codexStatus: CodexStatusInfo;
+}> {
+  return apiFetch('/api/ai/codex/device-login/status');
+}
+
+export async function logoutCodexApi(): Promise<{ codexStatus: CodexStatusInfo }> {
+  return apiFetch('/api/ai/codex/logout', { method: 'POST' });
+}
+
+export async function startCodexBrowserLoginApi(): Promise<{ session: BrowserLoginSession }> {
+  return apiFetch('/api/ai/codex/browser-login', { method: 'POST' });
+}
+
+export async function submitCodexCallbackUrlApi(callbackUrl: string): Promise<{
+  ok: boolean;
+  codexStatus: CodexStatusInfo;
+  message: string;
+}> {
+  return apiFetch('/api/ai/codex/browser-login/callback', {
+    method: 'POST',
+    body: JSON.stringify({ callbackUrl }),
+  });
+}
+
+export async function runAiChatApi(params: {
+  prompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pageContext?: Record<string, unknown> | null;
+  allowDbWrite: boolean;
+  allowWebSearch: boolean;
+}): Promise<{
+  text: string;
+  toolLogs: AiToolLog[];
+  backupSnapshotId: string | null;
+}> {
+  return apiFetch('/api/ai/chat', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function runAiPipelineNodeApi(params: {
+  prompt: string;
+  upstreamInputs: Array<{ label: string; content: string }>;
+  pageContext?: Record<string, unknown> | null;
+  allowDbWrite: boolean;
+  allowWebSearch: boolean;
+  outputMode: 'text' | 'image';
+}): Promise<{
+  text: string;
+  imageUrl?: string;
+  toolLogs: AiToolLog[];
+  backupSnapshotId: string | null;
+}> {
+  return apiFetch('/api/ai/pipeline/run-node', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
 }

@@ -6,8 +6,10 @@ import cookieParser from 'cookie-parser';
 import cors from 'cors';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { WebSocketServer } from 'ws';
+import { aiRouter } from './aiRouter.js';
 import { authRouter, invitesRouter } from './auth.js';
 import { UPLOADS_DIR } from './db.js';
+import { historyRouter } from './history.js';
 import { uploadsRouter } from './uploads.js';
 import { setupYjsWebSocket } from './yjsServer.js';
 
@@ -33,6 +35,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
 app.use('/api/auth', authRouter);
 app.use('/api/invites', invitesRouter);
 app.use('/api/uploads', uploadsRouter);
+app.use('/api/history', historyRouter);
+app.use('/api/ai', aiRouter);
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 // Serve built client in production / Docker

@@ -3,6 +3,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
+import { v4 as uuidv4 } from 'uuid';
 import * as Y from 'yjs';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { verifyToken } from './auth.js';
@@ -11,11 +12,23 @@ import { db } from './db.js';
 const DOC_NAME = 'wishwalk-workspace';
 const MESSAGE_SYNC = 0;
 const MESSAGE_AWARENESS = 1;
+const TOP_LEVEL_MAPS = [
+  'attributes',
+  'items',
+  'actions',
+  'rooms',
+  'files',
+  'ideaDocs',
+  'levelMaps',
+  'pipelines',
+] as const;
 
 interface WorkspaceSocket extends WebSocket {
   controlledIds: Set<number>;
   isAlive: boolean;
 }
+
+let liveDocRef: Y.Doc | null = null;
 
 function seedInitialWorkspace(doc: Y.Doc): void {
   const attributes = doc.getMap('attributes');
@@ -25,6 +38,7 @@ function seedInitialWorkspace(doc: Y.Doc): void {
   const files = doc.getMap('files');
   const ideaDocs = doc.getMap('ideaDocs');
   const levelMaps = doc.getMap('levelMaps');
+  doc.getMap('pipelines');
 
   doc.transact(() => {
     const attrKeyId = 'attr-key';
@@ -290,6 +304,71 @@ function saveDocument(doc: Y.Doc): void {
   ).run(DOC_NAME, encoded, new Date().toISOString());
 }
 
+export function getLiveDoc(): Y.Doc {
+  if (!liveDocRef) {
+    liveDocRef = loadDocument();
+  }
+  return liveDocRef;
+}
+
+export function getWorkspaceSnapshotJson(): Record<string, Record<string, unknown>> {
+  const doc = getLiveDoc();
+  const out: Record<string, Record<string, unknown>> = {};
+  for (const mapName of TOP_LEVEL_MAPS) {
+    const m = doc.getMap(mapName);
+    const entries: Record<string, unknown> = {};
+    m.forEach((v, k) => {
+      entries[k] = v;
+    });
+    out[mapName] = entries;
+  }
+  return out;
+}
+
+export function insertHistoryRow(actor: string, source: string, summary: string): string {
+  const doc = getLiveDoc();
+  const id = `hist-${uuidv4().slice(0, 10)}`;
+  const state = Y.encodeStateAsUpdate(doc);
+  db.prepare(
+    'INSERT INTO workspace_history (id, actor, source, summary, state, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(id, actor, source, summary, state, new Date().toISOString());
+
+  // Retain latest 80 snapshots
+  db.prepare(
+    `DELETE FROM workspace_history
+     WHERE id NOT IN (SELECT id FROM workspace_history ORDER BY created_at DESC LIMIT 80)`
+  ).run();
+
+  return id;
+}
+
+export function restoreDocFromState(stateBytes: Uint8Array): void {
+  const liveDoc = getLiveDoc();
+  const tempDoc = new Y.Doc();
+  Y.applyUpdate(tempDoc, stateBytes);
+
+  liveDoc.transact(() => {
+    for (const mapName of TOP_LEVEL_MAPS) {
+      const targetMap = liveDoc.getMap(mapName);
+      const sourceMap = tempDoc.getMap(mapName);
+
+      const keysToDelete: string[] = [];
+      targetMap.forEach((_v, k) => {
+        if (!sourceMap.has(k)) keysToDelete.push(k);
+      });
+      for (const k of keysToDelete) {
+        targetMap.delete(k);
+      }
+      sourceMap.forEach((v, k) => {
+        targetMap.set(k, v);
+      });
+    }
+  }, 'history-rollback');
+
+  tempDoc.destroy();
+  saveDocument(liveDoc);
+}
+
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
   const result: Record<string, string> = {};
   if (!cookieHeader) return result;
@@ -304,16 +383,26 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
 }
 
 export function setupYjsWebSocket(wss: WebSocketServer): { flush: () => void } {
-  const doc = loadDocument();
+  const doc = getLiveDoc();
   const awareness = new awarenessProtocol.Awareness(doc);
 
   let saveTimer: NodeJS.Timeout | null = null;
+  let historyTimer: NodeJS.Timeout | null = null;
+
   const scheduleSave = () => {
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveDocument(doc);
       saveTimer = null;
     }, 800);
+  };
+
+  const scheduleAutoHistory = () => {
+    if (historyTimer) clearTimeout(historyTimer);
+    historyTimer = setTimeout(() => {
+      insertHistoryRow('사용자 편집', 'user-edit', '워크스페이스 자동 저장 스냅샷');
+      historyTimer = null;
+    }, 15000);
   };
 
   const broadcast = (message: Uint8Array, exclude?: WebSocket) => {
@@ -326,6 +415,9 @@ export function setupYjsWebSocket(wss: WebSocketServer): { flush: () => void } {
 
   doc.on('update', (update: Uint8Array, origin: unknown) => {
     scheduleSave();
+    if (origin !== 'history-rollback' && origin !== 'ai-tool') {
+      scheduleAutoHistory();
+    }
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, MESSAGE_SYNC);
     syncProtocol.writeUpdate(encoder, update);
@@ -370,13 +462,11 @@ export function setupYjsWebSocket(wss: WebSocketServer): { flush: () => void } {
       return;
     }
 
-    // Send initial sync step 1
     const syncEncoder = encoding.createEncoder();
     encoding.writeVarUint(syncEncoder, MESSAGE_SYNC);
     syncProtocol.writeSyncStep1(syncEncoder, doc);
     ws.send(encoding.toUint8Array(syncEncoder));
 
-    // Send existing awareness states
     const awarenessStates = awareness.getStates();
     if (awarenessStates.size > 0) {
       const awEncoder = encoding.createEncoder();
@@ -448,6 +538,10 @@ export function setupYjsWebSocket(wss: WebSocketServer): { flush: () => void } {
       if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = null;
+      }
+      if (historyTimer) {
+        clearTimeout(historyTimer);
+        historyTimer = null;
       }
       saveDocument(doc);
     },

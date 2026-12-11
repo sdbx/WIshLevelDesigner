@@ -1,0 +1,127 @@
+import { Router, type Response } from 'express';
+import { requireAuth, type AuthenticatedRequest } from './auth.js';
+import {
+  getAiSettings,
+  getCodexLoginStatus,
+  getDeviceAuthSession,
+  logoutCodex,
+  runAiAgent,
+  startCodexBrowserLogin,
+  startCodexDeviceLogin,
+  submitCodexCallbackUrl,
+  updateAiSettings,
+  type AiAuthMode,
+  type ReasoningEffort,
+} from './aiService.js';
+
+export const aiRouter = Router();
+
+aiRouter.get('/settings', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  const settings = getAiSettings();
+  const codexStatus = await getCodexLoginStatus();
+  res.json({ settings, codexStatus });
+});
+
+aiRouter.post('/settings', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const settings = updateAiSettings({
+    model: req.body?.model,
+    reasoningEffort: req.body?.reasoningEffort as ReasoningEffort | undefined,
+    authMode: req.body?.authMode as AiAuthMode | undefined,
+    openaiApiKey: req.body?.openaiApiKey,
+  });
+  const codexStatus = await getCodexLoginStatus();
+  res.json({ settings, codexStatus });
+});
+
+aiRouter.post('/codex/device-login', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  const session = await startCodexDeviceLogin();
+  res.json({ session });
+});
+
+aiRouter.get('/codex/device-login/status', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  const session = getDeviceAuthSession();
+  const codexStatus = await getCodexLoginStatus();
+  res.json({ session, codexStatus });
+});
+
+aiRouter.post('/codex/logout', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  await logoutCodex();
+  const codexStatus = await getCodexLoginStatus();
+  res.json({ codexStatus });
+});
+
+aiRouter.post('/codex/browser-login', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  const session = await startCodexBrowserLogin();
+  res.json({ session });
+});
+
+aiRouter.post('/codex/browser-login/callback', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const callbackUrl = String(req.body?.callbackUrl || '');
+    const result = await submitCodexCallbackUrl(callbackUrl);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : '콜백 URL 처리에 실패했습니다.',
+    });
+  }
+});
+
+aiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const prompt = String(req.body?.prompt || '').trim();
+    if (!prompt) {
+      res.status(400).json({ error: '질문이나 지시사항을 입력해주세요.' });
+      return;
+    }
+
+    const actorLabel = req.user?.displayName || req.user?.username || 'member';
+    const result = await runAiAgent({
+      prompt,
+      chatHistory: Array.isArray(req.body?.history) ? req.body.history : [],
+      pageContext: req.body?.pageContext || null,
+      allowDbWrite: Boolean(req.body?.allowDbWrite),
+      allowWebSearch: Boolean(req.body?.allowWebSearch),
+      outputMode: 'text',
+      actorLabel,
+      sourceTag: 'ai-chat',
+    });
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'AI 챗봇 실행 중 오류가 발생했습니다.',
+    });
+  }
+});
+
+aiRouter.post('/pipeline/run-node', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const prompt = String(req.body?.prompt || '').trim();
+    const upstreamInputs = Array.isArray(req.body?.upstreamInputs) ? req.body.upstreamInputs : [];
+    const outputMode = req.body?.outputMode === 'image' ? 'image' : 'text';
+
+    if (!prompt && upstreamInputs.length === 0) {
+      res.status(400).json({ error: '프롬프트 또는 연결된 입력이 필요합니다.' });
+      return;
+    }
+
+    const actorLabel = req.user?.displayName || req.user?.username || 'member';
+    const result = await runAiAgent({
+      prompt: prompt || '전달된 입력 내용을 정리해 출력하세요.',
+      inputs: upstreamInputs,
+      pageContext: req.body?.pageContext || null,
+      allowDbWrite: Boolean(req.body?.allowDbWrite),
+      allowWebSearch: Boolean(req.body?.allowWebSearch),
+      outputMode,
+      actorLabel,
+      sourceTag: 'ai-pipeline',
+    });
+
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'AI 파이프라인 노드 실행 중 오류가 발생했습니다.',
+    });
+  }
+});

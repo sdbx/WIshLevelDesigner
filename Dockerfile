@@ -21,13 +21,16 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV PORT=3001
 ENV DATA_DIR=/app/data
+ENV CODEX_HOME=/app/data/codex
+
+RUN npm install -g @openai/codex
 
 COPY --from=builder /app/server/package*.json ./server/
 COPY --from=builder /app/server/node_modules ./server/node_modules
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/client/dist ./client/dist
 
-RUN mkdir -p /app/data/uploads
+RUN mkdir -p /app/data/uploads /app/data/codex
 
 EXPOSE 3001
 

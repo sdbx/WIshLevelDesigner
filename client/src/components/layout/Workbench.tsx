@@ -7,6 +7,7 @@ import {
   FileText,
   Map as MapIcon,
   Sparkles,
+  Workflow,
   X,
   Zap,
 } from 'lucide-react';
@@ -19,10 +20,14 @@ import type {
   TabKind,
   WorkspaceTab,
 } from '../../types/workspace';
+import { AiChatPanel } from '../ai/AiChatPanel';
+import { AiSettingsModal } from '../ai/AiSettingsModal';
+import { HistoryModal } from '../ai/HistoryModal';
 import { DatabaseView, type DbKind } from '../db/DatabaseView';
 import { IdeaDocEditor } from '../idea/IdeaDocEditor';
 import { EntityInspector } from '../inspector/EntityInspector';
 import { LevelDesignCanvas } from '../level/LevelDesignCanvas';
+import { AiPipelineCanvas } from '../pipeline/AiPipelineCanvas';
 import { RoomEditor } from '../room/RoomEditor';
 import { SidebarExplorer } from './SidebarExplorer';
 import { TopBar } from './TopBar';
@@ -38,12 +43,22 @@ function getTabIcon(kind: TabKind) {
   if (kind === 'db-actions') return <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
   if (kind === 'db-rooms') return <DoorOpen className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'levelmap') return <MapIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
+  if (kind === 'pipeline') return <Workflow className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
   if (kind === 'room-editor') return <DoorOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
   return <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />;
 }
 
 export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
-  const { files, rooms, updatePresence } = useWorkspace();
+  const {
+    files,
+    rooms,
+    items,
+    attributes,
+    actions,
+    ideaDocs,
+    levelMaps,
+    updatePresence,
+  } = useWorkspace();
 
   const [panes, setPanes] = useState<[PaneState, PaneState | null]>([
     {
@@ -56,8 +71,10 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
   const [splitRatio, setSplitRatio] = useState(50);
   const [draggingSplit, setDraggingSplit] = useState(false);
 
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [rightPanelMode, setRightPanelMode] = useState<'none' | 'inspector' | 'ai-chat'>('inspector');
   const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget | null>(null);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
   const [initializedDefault, setInitializedDefault] = useState(false);
 
   // Open starter level map automatically once workspace syncs
@@ -93,7 +110,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
 
   // Keep tab titles synced with renamed files or rooms
   const resolveTabTitle = (tab: WorkspaceTab): string => {
-    if ((tab.kind === 'idea' || tab.kind === 'levelmap') && tab.resourceId) {
+    if ((tab.kind === 'idea' || tab.kind === 'levelmap' || tab.kind === 'pipeline') && tab.resourceId) {
       return files.find((f) => f.id === tab.resourceId)?.name || tab.title;
     }
     if (tab.kind === 'room-editor' && tab.resourceId) {
@@ -183,7 +200,7 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
 
   const handleInspect = (type: EntityType, id: string) => {
     setInspectorTarget({ type, id });
-    setInspectorOpen(true);
+    setRightPanelMode('inspector');
   };
 
   const handleOpenRoomEditor = (roomId: string) => {
@@ -239,6 +256,35 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
   const activePane = panes[focusedPane] || panes[0];
   const activeTab = activePane.tabs.find((t) => t.id === activePane.activeTabId);
 
+  const buildPageContext = (): Record<string, unknown> | null => {
+    if (!activeTab) return null;
+    const base: Record<string, unknown> = {
+      tabKind: activeTab.kind,
+      tabTitle: resolveTabTitle(activeTab),
+      resourceId: activeTab.resourceId || null,
+    };
+    if (activeTab.kind === 'db-items') base.items = items;
+    if (activeTab.kind === 'db-attributes') base.attributes = attributes;
+    if (activeTab.kind === 'db-actions') base.actions = actions;
+    if (activeTab.kind === 'db-rooms') base.rooms = rooms;
+    if (activeTab.kind === 'idea' && activeTab.resourceId) {
+      base.ideaDoc = ideaDocs[activeTab.resourceId] || null;
+    }
+    if (activeTab.kind === 'levelmap' && activeTab.resourceId) {
+      base.levelMap = levelMaps[activeTab.resourceId] || null;
+      base.rooms = rooms;
+    }
+    if (activeTab.kind === 'room-editor' && activeTab.resourceId) {
+      base.room = rooms.find((r) => r.id === activeTab.resourceId) || null;
+    }
+    if (inspectorTarget) {
+      base.selectedInspector = inspectorTarget;
+    }
+    return base;
+  };
+
+  const pageContext = buildPageContext();
+
   const renderPaneContent = (tab: WorkspaceTab | undefined) => {
     if (!tab) {
       return (
@@ -284,6 +330,24 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
           roomId={tab.resourceId}
           onSelectEntity={handleInspect}
           onNavigateBacklink={handleNavigateBacklink}
+        />
+      );
+    }
+
+    if (tab.kind === 'pipeline' && tab.resourceId) {
+      return (
+        <AiPipelineCanvas
+          pipelineId={tab.resourceId}
+          pageContext={pageContext}
+          onInspect={handleInspect}
+          onOpenIdeaDoc={(docId, name) =>
+            openTabInPane({
+              id: `idea:${docId}`,
+              kind: 'idea',
+              title: name,
+              resourceId: docId,
+            })
+          }
         />
       );
     }
@@ -389,14 +453,16 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     );
   };
 
+  const rightPanelOpen = rightPanelMode !== 'none';
+
   return (
     <div
       className="h-screen flex flex-col bg-[#f8f9fa] text-[#1f2328] overflow-hidden"
       onMouseMove={(e) => {
         if (!draggingSplit) return;
         const sidebarWidth = 240;
-        const inspectorWidth = inspectorOpen ? 340 : 0;
-        const avail = window.innerWidth - sidebarWidth - inspectorWidth;
+        const rightWidth = rightPanelOpen ? 360 : 0;
+        const avail = window.innerWidth - sidebarWidth - rightWidth;
         if (avail > 200) {
           const pct = ((e.clientX - sidebarWidth) / avail) * 100;
           setSplitRatio(Math.max(25, Math.min(75, pct)));
@@ -405,8 +471,15 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
       onMouseUp={() => setDraggingSplit(false)}
     >
       <TopBar
-        inspectorOpen={inspectorOpen}
-        onToggleInspector={() => setInspectorOpen((o) => !o)}
+        rightPanelMode={rightPanelMode}
+        onToggleInspector={() =>
+          setRightPanelMode((m) => (m === 'inspector' ? 'none' : 'inspector'))
+        }
+        onToggleAiChat={() =>
+          setRightPanelMode((m) => (m === 'ai-chat' ? 'none' : 'ai-chat'))
+        }
+        onOpenHistory={() => setShowHistoryModal(true)}
+        onOpenAiSettings={() => setShowAiSettingsModal(true)}
         onLogout={onLogout}
       />
 
@@ -433,19 +506,33 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
           )}
         </div>
 
-        {/* Right Inspector */}
-        {inspectorOpen && (
+        {/* Right Panel (Inspector or AI Chat) */}
+        {rightPanelMode === 'inspector' && (
           <div className="w-[340px] shrink-0 h-full overflow-hidden">
             <EntityInspector
               target={inspectorTarget}
-              onClose={() => setInspectorOpen(false)}
+              onClose={() => setRightPanelMode('none')}
               onSelectEntity={handleInspect}
               onOpenRoomEditor={handleOpenRoomEditor}
               onNavigateBacklink={handleNavigateBacklink}
             />
           </div>
         )}
+
+        {rightPanelMode === 'ai-chat' && (
+          <div className="w-[370px] shrink-0 h-full overflow-hidden">
+            <AiChatPanel
+              pageContext={pageContext}
+              onClose={() => setRightPanelMode('none')}
+              onOpenSettings={() => setShowAiSettingsModal(true)}
+              onSelectEntity={handleInspect}
+            />
+          </div>
+        )}
       </div>
+
+      {showHistoryModal && <HistoryModal onClose={() => setShowHistoryModal(false)} />}
+      {showAiSettingsModal && <AiSettingsModal onClose={() => setShowAiSettingsModal(false)} />}
     </div>
   );
 };

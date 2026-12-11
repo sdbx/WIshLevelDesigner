@@ -7,6 +7,7 @@ import type {
   IdeaDocRecord,
   ItemRecord,
   LevelMapRecord,
+  PipelineRecord,
   RoomRecord,
 } from '../types/workspace';
 
@@ -18,6 +19,7 @@ export interface WorkspaceSnapshot {
   files: FileNode[];
   ideaDocs: Record<string, IdeaDocRecord>;
   levelMaps: Record<string, LevelMapRecord>;
+  pipelines: Record<string, PipelineRecord>;
 }
 
 const MENTION_REGEX = /\[\[(item|attr|action|room):([^\]]+)\]\]/g;

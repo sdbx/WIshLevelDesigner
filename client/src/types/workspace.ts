@@ -75,7 +75,7 @@ export interface RoomRecord {
   order: number;
 }
 
-export type FileNodeType = 'folder' | 'idea' | 'levelmap';
+export type FileNodeType = 'folder' | 'idea' | 'levelmap' | 'pipeline';
 
 export interface FileNode {
   id: string;
@@ -113,6 +113,93 @@ export interface LevelMapRecord {
   annotations: AnnotationBox[];
 }
 
+export type PipelineNodeType = 'text' | 'ai' | 'output-text' | 'output-image';
+
+export interface AiToolLog {
+  tool: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary: string;
+}
+
+export interface PipelineNode {
+  id: string;
+  type: PipelineNodeType;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  // Text node or AI prompt
+  content: string;
+  // AI node options
+  allowDbWrite?: boolean;
+  allowWebSearch?: boolean;
+  // Cached execution output
+  cachedOutput?: string;
+  cachedImageUrl?: string;
+  cachedAt?: string;
+  lastToolLogs?: AiToolLog[];
+}
+
+export interface PipelineEdge {
+  id: string;
+  sourceNodeId: string;
+  targetNodeId: string;
+}
+
+export interface PipelineRecord {
+  id: string;
+  nodes: PipelineNode[];
+  edges: PipelineEdge[];
+}
+
+export interface HistorySnapshotItem {
+  id: string;
+  actor: string;
+  source: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface AiSettings {
+  model: string;
+  reasoningEffort: 'low' | 'medium' | 'high';
+  authMode: 'codex' | 'apikey';
+  hasApiKey: boolean;
+}
+
+export interface CodexStatusInfo {
+  installed: boolean;
+  loggedIn: boolean;
+  message: string;
+}
+
+export interface DeviceAuthSession {
+  id: string;
+  status: 'starting' | 'pending' | 'success' | 'error';
+  verificationUrl: string | null;
+  userCode: string | null;
+  rawOutput: string;
+  error: string | null;
+}
+
+export interface BrowserLoginSession {
+  id: string;
+  status: 'starting' | 'pending' | 'success' | 'error';
+  loginUrl: string | null;
+  rawOutput: string;
+  error: string | null;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  toolLogs?: AiToolLog[];
+  backupSnapshotId?: string | null;
+  createdAt: string;
+}
+
 export interface AuthUser {
   userId: string;
   username: string;
@@ -136,7 +223,8 @@ export type TabKind =
   | 'db-rooms'
   | 'idea'
   | 'levelmap'
-  | 'room-editor';
+  | 'room-editor'
+  | 'pipeline';
 
 export interface WorkspaceTab {
   id: string;
