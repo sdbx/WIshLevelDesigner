@@ -9,7 +9,32 @@
 - **VSCode 라이트 모드 & 화면 분할**: 좌측 파일/폴더 Explorer, 중앙 멀티 탭 + 좌우 화면 분할(Split View), 우측 인스펙터를 제공합니다.
 - **JSON 백업/불러오기 & 이미지 첨부**: 전체 데이터를 JSON으로 내보내거나 복원할 수 있습니다.
 
-## Docker 실행 방법
+---
+
+## Portainer 배포 및 자동 CI/CD 가이드
+
+### 방법 A. GHCR 이미지 기반 Portainer Stack 배포 (권장)
+`main` 브랜치에 푸시하면 GitHub Actions가 자동으로 `ghcr.io/sdbx/wishleveldesigner:latest` 이미지를 빌드·푸시합니다.
+
+1. **GHCR 패키지 공개 설정 (최초 1회)**:
+   - GitHub 저장소 우측 `Packages` → `wishleveldesigner` → `Package settings`에서 **Public**으로 변경하거나, Private으로 유지할 경우 Portainer의 `Registries`에 GitHub PAT(`read:packages`)를 등록하세요.
+2. **Portainer에서 Stack 생성**:
+   - Portainer → `Stacks` → `+ Add stack`
+   - **Web editor** 방식: [docker-compose.portainer.yml](docker-compose.portainer.yml) 내용 붙여넣기
+   - 또는 **Repository** 방식:
+     - Repository URL: `https://github.com/sdbx/WIshLevelDesigner`
+     - Compose path: `docker-compose.portainer.yml`
+   - **Environment variables**에서 `INVITE_CODE`와 `JWT_SECRET`을 원하는 값으로 지정한 뒤 `Deploy the stack` 클릭.
+3. **Push 시 자동 재배포 (Webhook 연동)**:
+   - 생성된 Portainer Stack 화면에서 **Stack webhook** 스위치를 켜고 Webhook URL을 복사합니다.
+   - GitHub 저장소 `Settings` → `Secrets and variables` → `Actions`에 `PORTAINER_WEBHOOK_URL` 시크릿을 추가하면, 이후 `main` 푸시 때마다 이미지 빌드 → GHCR 푸시 → Portainer 자동 재배포까지 한 번에 실행됩니다.
+
+### 방법 B. Portainer Git Repository 직접 빌드
+- Portainer Stack → **Repository** 방식에서 Compose path를 `docker-compose.yml`로 지정하면 서버에서 직접 Docker 이미지를 빌드해 실행합니다.
+
+---
+
+## 로컬 Docker 실행 방법
 ```bash
 docker compose up -d --build
 ```

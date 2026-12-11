@@ -1,0 +1,17 @@
+services:
+  wishwalk:
+    image: ghcr.io/sdbx/wishleveldesigner:latest
+    container_name: wishwalk-app
+    restart: unless-stopped
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - DATA_DIR=/app/data
+      - INVITE_CODE=${INVITE_CODE:-WISHWALK-2026}
+      - JWT_SECRET=${JWT_SECRET:-change-this-secret-in-production}
+    volumes:
+      - wishwalk_data:/app/data
+
+volumes:
+  wishwalk_data:
