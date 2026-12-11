@@ -11,13 +11,14 @@
 
 ---
 
-## Portainer 배포 및 자동 CI/CD 가이드
+## Portainer CE 배포 및 Watchtower 자동 업데이트 가이드
 
-### 방법 A. GHCR 이미지 기반 Portainer Stack 배포 (권장)
-`main` 브랜치에 푸시하면 GitHub Actions가 자동으로 `ghcr.io/sdbx/wishleveldesigner:latest` 이미지를 빌드·푸시합니다.
+### 방법 A. GHCR 이미지 + Watchtower 자동 업데이트 (Portainer CE 권장)
+`main` 브랜치에 푸시하면 GitHub Actions가 자동으로 `ghcr.io/sdbx/wishleveldesigner:latest` 이미지를 빌드·푸시하고, 함께 실행되는 `watchtower` 컨테이너가 2분 주기로 새 이미지를 감지해 자동 재배포합니다.
 
 1. **GHCR 패키지 공개 설정 (최초 1회)**:
-   - GitHub 저장소 우측 `Packages` → `wishleveldesigner` → `Package settings`에서 **Public**으로 변경하거나, Private으로 유지할 경우 Portainer의 `Registries`에 GitHub PAT(`read:packages`)를 등록하세요.
+   - GitHub 저장소 우측 `Packages` → `wishleveldesigner` → `Package settings`에서 **Public**으로 변경하세요.
+   - *(Private 패키지 유지 시 Watchtower가 인증할 수 있도록 서버의 `/root/.docker/config.json` 또는 `REPO_USER`/`REPO_PASS` 환경변수가 필요합니다.)*
 2. **Portainer에서 Stack 생성**:
    - Portainer → `Stacks` → `+ Add stack`
    - **Web editor** 방식: [docker-compose.portainer.yml](docker-compose.portainer.yml) 내용 붙여넣기
@@ -25,9 +26,7 @@
      - Repository URL: `https://github.com/sdbx/WIshLevelDesigner`
      - Compose path: `docker-compose.portainer.yml`
    - **Environment variables**에서 `INVITE_CODE`와 `JWT_SECRET`을 원하는 값으로 지정한 뒤 `Deploy the stack` 클릭.
-3. **Push 시 자동 재배포 (Webhook 연동)**:
-   - 생성된 Portainer Stack 화면에서 **Stack webhook** 스위치를 켜고 Webhook URL을 복사합니다.
-   - GitHub 저장소 `Settings` → `Secrets and variables` → `Actions`에 `PORTAINER_WEBHOOK_URL` 시크릿을 추가하면, 이후 `main` 푸시 때마다 이미지 빌드 → GHCR 푸시 → Portainer 자동 재배포까지 한 번에 실행됩니다.
+   - `WATCHTOWER_LABEL_ENABLE=true` 설정으로 서버 내 다른 컨테이너는 건드리지 않고 `wishwalk-app`만 자동 업데이트됩니다.
 
 ### 방법 B. Portainer Git Repository 직접 빌드
 - Portainer Stack → **Repository** 방식에서 Compose path를 `docker-compose.yml`로 지정하면 서버에서 직접 Docker 이미지를 빌드해 실행합니다.
