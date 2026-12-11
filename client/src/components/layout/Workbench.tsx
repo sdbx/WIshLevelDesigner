@@ -383,8 +383,17 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
         <LevelDesignCanvas
           key={tab.id}
           mapId={tab.resourceId}
+          pageContext={pageContext}
           onInspect={handleInspect}
           onOpenRoomEditor={handleOpenRoomEditor}
+          onOpenIdeaDoc={(docId, name) =>
+            openTabInPane({
+              id: `idea:${docId}`,
+              kind: 'idea',
+              title: name,
+              resourceId: docId,
+            })
+          }
         />
       );
     }

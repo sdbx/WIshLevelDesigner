@@ -26,7 +26,11 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { runAiPipelineNodeApi, uploadImageFile } from '../../lib/api';
+import {
+  startAiPipelineJobApi,
+  stopAiPipelineJobApi,
+  uploadImageFile,
+} from '../../lib/api';
 import type {
   EntityType,
   PipelineEdge,
@@ -62,7 +66,6 @@ interface WireDropMenuState {
 
 export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   pipelineId,
-  pageContext,
   onInspect,
   onOpenIdeaDoc,
 }) => {
@@ -93,7 +96,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   zoomRef.current = zoom;
 
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [runningNodeIds, setRunningNodeIds] = useState<Record<string, boolean>>({});
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [copiedNodeId, setCopiedNodeId] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -102,9 +104,6 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   const [wireDropMenu, setWireDropMenu] = useState<WireDropMenuState | null>(null);
   const [editingTitleNodeId, setEditingTitleNodeId] = useState<string | null>(null);
   const [uploadingNodeId, setUploadingNodeId] = useState<string | null>(null);
-
-  const abortRef = useRef<AbortController | null>(null);
-  const runCancelledRef = useRef(false);
 
   const [dragState, setDragState] = useState<
     | {
@@ -133,7 +132,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   pipelineRef.current = pipeline;
 
   const snap = (v: number) => Math.round(v / GRID_STEP) * GRID_STEP;
-  const isAnyRunning = Object.values(runningNodeIds).some(Boolean);
+  const isAnyRunning = pipeline.nodes.some(
+    (n) => n.runStatus === 'running' || n.runStatus === 'queued'
+  );
 
   useEffect(() => {
     const el = containerRef.current;
@@ -298,6 +299,10 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       cachedImageUrl: undefined,
       cachedAt: undefined,
       lastToolLogs: undefined,
+      runStatus: 'idle',
+      runError: undefined,
+      runStartedBy: undefined,
+      runStartedAt: undefined,
     };
     updatePipeline({ ...cur, nodes: [...cur.nodes, copy] });
   };
@@ -424,312 +429,64 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     setDragState(null);
   };
 
-  const handleStopExecution = () => {
-    runCancelledRef.current = true;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setRunningNodeIds({});
-    setWarningMsg('사용자에 의해 파이프라인 실행이 중단되었습니다.');
-  };
-
-  const executeSingleNodeWithState = async (
-    node: PipelineNode,
-    nodeStateMap: Map<string, PipelineNode>,
-    edges: PipelineEdge[],
-    signal: AbortSignal
-  ): Promise<PipelineNode> => {
-    const incoming = edges
-      .filter((e) => e.targetNodeId === node.id)
-      .map((e) => nodeStateMap.get(e.sourceNodeId))
-      .filter((n): n is PipelineNode => Boolean(n));
-
-    if (node.type === 'text') {
-      const updated: PipelineNode = {
-        ...node,
-        cachedOutput: node.content,
-        cachedAt: new Date().toISOString(),
-      };
-      nodeStateMap.set(node.id, updated);
-      return updated;
+  const handleStopExecution = async () => {
+    try {
+      await stopAiPipelineJobApi({
+        containerType: 'pipeline',
+        containerId: pipelineId,
+      });
+      setWarningMsg('사용자에 의해 파이프라인 실행이 중단되었습니다.');
+    } catch (err) {
+      setWarningMsg(
+        err instanceof Error ? err.message : '실행 중단 요청 중 오류가 발생했습니다.'
+      );
     }
-
-    if (node.type === 'image') {
-      const imgSummary = [
-        node.imageUrl ? `[참고 이미지 URL: ${node.imageUrl}]` : '',
-        node.content ? `설명/메모: ${node.content}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      const updated: PipelineNode = {
-        ...node,
-        cachedOutput: imgSummary,
-        cachedImageUrl: node.imageUrl,
-        cachedAt: new Date().toISOString(),
-      };
-      nodeStateMap.set(node.id, updated);
-      return updated;
-    }
-
-    if (node.type === 'output-text' || node.type === 'output-image') {
-      const texts = incoming
-        .map((n) => {
-          if (n.type === 'text') return n.content;
-          if (n.type === 'image') {
-            return [
-              n.imageUrl ? `[참고 이미지 URL: ${n.imageUrl}]` : '',
-              n.content || '',
-            ]
-              .filter(Boolean)
-              .join('\n');
-          }
-          return n.cachedOutput || '';
-        })
-        .filter(Boolean);
-      const imageUrl = incoming.map((n) => n.cachedImageUrl || n.imageUrl).find(Boolean);
-      const updated: PipelineNode = {
-        ...node,
-        cachedOutput: texts.join('\n\n---\n\n'),
-        cachedImageUrl: imageUrl,
-        cachedAt: new Date().toISOString(),
-      };
-      nodeStateMap.set(node.id, updated);
-      return updated;
-    }
-
-    const upstreamInputs = incoming.map((src) => ({
-      label: src.title,
-      content:
-        src.type === 'text'
-          ? src.content
-          : src.type === 'image'
-            ? [
-                src.imageUrl ? `[참고 이미지 URL: ${src.imageUrl}]` : '',
-                src.content ? `이미지 설명: ${src.content}` : '',
-              ]
-                .filter(Boolean)
-                .join('\n')
-            : [
-                src.cachedOutput || '',
-                src.cachedImageUrl ? `[이미지 URL: ${src.cachedImageUrl}]` : '',
-              ]
-                .filter(Boolean)
-                .join('\n'),
-    }));
-
-    const downstreamNodes = edges
-      .filter((e) => e.sourceNodeId === node.id)
-      .map((e) => nodeStateMap.get(e.targetNodeId))
-      .filter((n): n is PipelineNode => Boolean(n));
-
-    const wantsImage = downstreamNodes.some((n) => n.type === 'output-image');
-
-    const res = await runAiPipelineNodeApi(
-      {
-        prompt: node.content,
-        upstreamInputs,
-        pageContext,
-        allowDbWrite: Boolean(node.allowDbWrite),
-        allowWebSearch: Boolean(node.allowWebSearch),
-        outputMode: wantsImage ? 'image' : 'text',
-      },
-      signal
-    );
-
-    const updated: PipelineNode = {
-      ...node,
-      cachedOutput: res.text,
-      cachedImageUrl: res.imageUrl,
-      cachedAt: new Date().toISOString(),
-      lastToolLogs: res.toolLogs,
-    };
-    nodeStateMap.set(node.id, updated);
-
-    for (const dst of downstreamNodes) {
-      if (dst.type === 'output-text' || dst.type === 'output-image') {
-        await executeSingleNodeWithState(dst, nodeStateMap, edges, signal);
-      }
-    }
-
-    return updated;
-  };
-
-  const commitNodeStateMap = (nodeStateMap: Map<string, PipelineNode>) => {
-    const cur = pipelineRef.current;
-    updatePipeline({
-      ...cur,
-      nodes: cur.nodes.map((n) => nodeStateMap.get(n.id) || n),
-    });
   };
 
   const handleRunOnlyThis = async (targetNodeId: string) => {
     setWarningMsg(null);
-    const cur = pipelineRef.current;
-    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
-    const target = nodeMap.get(targetNodeId);
-    if (!target) return;
-
-    const missingCacheNames: string[] = [];
-    const visited = new Set<string>();
-    const checkAncestors = (id: string) => {
-      for (const edge of cur.edges) {
-        if (edge.targetNodeId === id && !visited.has(edge.sourceNodeId)) {
-          visited.add(edge.sourceNodeId);
-          const src = nodeMap.get(edge.sourceNodeId);
-          if (src) {
-            if (src.type === 'ai' && !src.cachedOutput) {
-              missingCacheNames.push(src.title);
-            } else if (src.type === 'text' && !src.content.trim()) {
-              missingCacheNames.push(`${src.title}(비어있음)`);
-            } else if (src.type === 'image' && !src.imageUrl && !src.content.trim()) {
-              missingCacheNames.push(`${src.title}(이미지 없음)`);
-            }
-            checkAncestors(src.id);
-          }
-        }
-      }
-    };
-    checkAncestors(targetNodeId);
-
-    if (missingCacheNames.length > 0) {
-      setWarningMsg(
-        `이전 노드(${missingCacheNames.join(', ')})의 캐시된 결과가 없습니다. '여기까지 실행'을 눌러 전체 플로우를 먼저 실행해주세요.`
-      );
-      return;
-    }
-
-    runCancelledRef.current = false;
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: true }));
     try {
-      await executeSingleNodeWithState(target, nodeMap, cur.edges, ac.signal);
-      commitNodeStateMap(nodeMap);
+      await startAiPipelineJobApi({
+        containerType: 'pipeline',
+        containerId: pipelineId,
+        mode: 'only-this',
+        targetNodeId,
+      });
     } catch (err) {
-      const isAborted = err instanceof DOMException && err.name === 'AbortError';
       setWarningMsg(
-        isAborted
-          ? '사용자에 의해 실행이 중단되었습니다.'
-          : err instanceof Error
-            ? err.message
-            : '노드 실행 중 오류가 발생했습니다.'
+        err instanceof Error ? err.message : '노드 실행 요청 중 오류가 발생했습니다.'
       );
-    } finally {
-      abortRef.current = null;
-      setRunningNodeIds((prev) => ({ ...prev, [targetNodeId]: false }));
     }
   };
 
   const handleRunUpToHere = async (targetNodeId: string) => {
     setWarningMsg(null);
-    const cur = pipelineRef.current;
-    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
-    if (!nodeMap.has(targetNodeId)) return;
-
-    const order: string[] = [];
-    const state = new Map<string, 'visiting' | 'visited'>();
-    let hasCycle = false;
-
-    const dfs = (id: string) => {
-      const s = state.get(id);
-      if (s === 'visited') return;
-      if (s === 'visiting') {
-        hasCycle = true;
-        return;
-      }
-      state.set(id, 'visiting');
-      for (const edge of cur.edges) {
-        if (edge.targetNodeId === id) {
-          dfs(edge.sourceNodeId);
-        }
-      }
-      state.set(id, 'visited');
-      order.push(id);
-    };
-    dfs(targetNodeId);
-
-    if (hasCycle) {
-      setWarningMsg('파이프라인에 순환 연결(Cycle)이 있어 실행할 수 없습니다.');
-      return;
-    }
-
-    runCancelledRef.current = false;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
     try {
-      for (const nid of order) {
-        if (runCancelledRef.current || ac.signal.aborted) break;
-        const node = nodeMap.get(nid);
-        if (!node) continue;
-        setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
-        try {
-          await executeSingleNodeWithState(node, nodeMap, cur.edges, ac.signal);
-          commitNodeStateMap(nodeMap);
-        } finally {
-          setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
-        }
-      }
+      await startAiPipelineJobApi({
+        containerType: 'pipeline',
+        containerId: pipelineId,
+        mode: 'up-to-here',
+        targetNodeId,
+      });
     } catch (err) {
-      const isAborted = err instanceof DOMException && err.name === 'AbortError';
       setWarningMsg(
-        isAborted
-          ? '사용자에 의해 실행이 중단되었습니다.'
-          : err instanceof Error
-            ? err.message
-            : '파이프라인 실행 중 오류가 발생했습니다.'
+        err instanceof Error ? err.message : '파이프라인 실행 요청 중 오류가 발생했습니다.'
       );
-    } finally {
-      abortRef.current = null;
-      setRunningNodeIds({});
     }
   };
 
   const handleRunAll = async () => {
     setWarningMsg(null);
-    const cur = pipelineRef.current;
-    const nodeMap = new Map(cur.nodes.map((n) => [n.id, n]));
-    const order: string[] = [];
-    const visited = new Set<string>();
-
-    const dfs = (id: string) => {
-      if (visited.has(id)) return;
-      visited.add(id);
-      for (const edge of cur.edges) {
-        if (edge.targetNodeId === id) dfs(edge.sourceNodeId);
-      }
-      order.push(id);
-    };
-    for (const n of cur.nodes) dfs(n.id);
-
-    runCancelledRef.current = false;
-    const ac = new AbortController();
-    abortRef.current = ac;
-
     try {
-      for (const nid of order) {
-        if (runCancelledRef.current || ac.signal.aborted) break;
-        const node = nodeMap.get(nid);
-        if (!node) continue;
-        setRunningNodeIds((prev) => ({ ...prev, [nid]: true }));
-        try {
-          await executeSingleNodeWithState(node, nodeMap, cur.edges, ac.signal);
-          commitNodeStateMap(nodeMap);
-        } finally {
-          setRunningNodeIds((prev) => ({ ...prev, [nid]: false }));
-        }
-      }
+      await startAiPipelineJobApi({
+        containerType: 'pipeline',
+        containerId: pipelineId,
+        mode: 'all',
+      });
     } catch (err) {
-      const isAborted = err instanceof DOMException && err.name === 'AbortError';
       setWarningMsg(
-        isAborted
-          ? '사용자에 의해 실행이 중단되었습니다.'
-          : err instanceof Error
-            ? err.message
-            : '전체 실행 중 오류가 발생했습니다.'
+        err instanceof Error ? err.message : '전체 실행 요청 중 오류가 발생했습니다.'
       );
-    } finally {
-      abortRef.current = null;
-      setRunningNodeIds({});
     }
   };
 
@@ -1165,7 +922,9 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
 
           {/* Pipeline Nodes */}
           {pipeline.nodes.map((node) => {
-            const isRunning = !!runningNodeIds[node.id];
+            const isRunning = node.runStatus === 'running';
+            const isQueued = node.runStatus === 'queued';
+            const isError = node.runStatus === 'error';
             const headerColors: Record<PipelineNodeType, string> = {
               text: 'bg-slate-50 border-slate-200 text-slate-800',
               image: 'bg-cyan-50 border-cyan-200 text-cyan-900',
@@ -1208,7 +967,13 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                   });
                 }}
                 className={`absolute bg-white rounded-xl border shadow-md flex flex-col ${
-                  isRunning ? 'border-blue-500 ring-2 ring-blue-500/20' : 'border-[#d0d7de]'
+                  isRunning
+                    ? 'border-blue-500 ring-2 ring-blue-500/25'
+                    : isQueued
+                      ? 'border-amber-400 ring-2 ring-amber-400/20'
+                      : isError
+                        ? 'border-red-400 ring-2 ring-red-400/20'
+                        : 'border-[#d0d7de]'
                 }`}
               >
                 {/* Header */}
@@ -1265,6 +1030,17 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                     )}
                   </div>
                   <div className="flex items-center gap-0.5 shrink-0">
+                    {isRunning && (
+                      <span className="px-1.5 py-0.5 mr-1 rounded-full bg-blue-600 text-white text-[9px] font-semibold inline-flex items-center gap-1">
+                        <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                        실행중
+                      </span>
+                    )}
+                    {isQueued && (
+                      <span className="px-1.5 py-0.5 mr-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 text-[9px] font-semibold">
+                        대기중
+                      </span>
+                    )}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -1462,14 +1238,16 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       </div>
 
                       <div className="flex items-center gap-1.5 pt-1 border-t border-[#eaeef2]">
-                        {isRunning ? (
+                        {isRunning || isQueued ? (
                           <button
                             type="button"
-                            onClick={handleStopExecution}
+                            onClick={() => void handleStopExecution()}
                             className="w-full px-2 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                           >
                             <Loader2 className="w-3 h-3 animate-spin" />
-                            <span>실행 중... 클릭해 중단</span>
+                            <span>
+                              {isRunning ? '실행 중' : '대기 중'} ({node.runStartedBy || 'AI'}) · 클릭해 중단
+                            </span>
                             <Square className="w-2.5 h-2.5 fill-current" />
                           </button>
                         ) : (
@@ -1498,6 +1276,12 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                         )}
                       </div>
 
+                      {isError && node.runError && (
+                        <div className="p-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 whitespace-pre-wrap">
+                          {node.runError}
+                        </div>
+                      )}
+
                       {node.cachedOutput && (
                         <div className="p-2 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] space-y-1">
                           <div className="flex items-center justify-between text-[10px] text-[#656d76]">
@@ -1512,6 +1296,10 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                                   cachedImageUrl: undefined,
                                   cachedAt: undefined,
                                   lastToolLogs: undefined,
+                                  runStatus: 'idle',
+                                  runError: undefined,
+                                  runStartedBy: undefined,
+                                  runStartedAt: undefined,
                                 })
                               }
                               className="hover:text-red-600 cursor-pointer"
@@ -1917,6 +1705,10 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                         cachedImageUrl: undefined,
                         cachedAt: undefined,
                         lastToolLogs: undefined,
+                        runStatus: 'idle',
+                        runError: undefined,
+                        runStartedBy: undefined,
+                        runStartedAt: undefined,
                       });
                       setContextMenu(null);
                     }}

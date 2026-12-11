@@ -127,6 +127,8 @@ export interface LevelMapRecord {
   edges: LevelMapEdge[];
   annotations: AnnotationBox[];
   aiNodes?: LevelMapAiNode[];
+  pipelineNodes?: PipelineNode[];
+  pipelineEdges?: PipelineEdge[];
 }
 
 export type PipelineNodeType = 'text' | 'image' | 'ai' | 'output-text' | 'output-image';
@@ -157,6 +159,11 @@ export interface PipelineNode {
   cachedImageUrl?: string;
   cachedAt?: string;
   lastToolLogs?: AiToolLog[];
+  // Server-side live execution status (synced via Yjs)
+  runStatus?: 'idle' | 'queued' | 'running' | 'error';
+  runError?: string;
+  runStartedBy?: string;
+  runStartedAt?: string;
 }
 
 export interface PipelineEdge {

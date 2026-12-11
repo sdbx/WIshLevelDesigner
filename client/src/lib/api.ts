@@ -222,3 +222,25 @@ export async function runAiPipelineNodeApi(
     signal,
   });
 }
+
+export async function startAiPipelineJobApi(params: {
+  containerType: 'levelmap' | 'pipeline';
+  containerId: string;
+  mode: 'only-this' | 'up-to-here' | 'all';
+  targetNodeId?: string;
+}): Promise<{ ok: boolean; runKey: string; order: string[] }> {
+  return apiFetch('/api/ai/pipeline/start', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function stopAiPipelineJobApi(params: {
+  containerType: 'levelmap' | 'pipeline';
+  containerId: string;
+}): Promise<{ ok: boolean; stopped: boolean }> {
+  return apiFetch('/api/ai/pipeline/stop', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}

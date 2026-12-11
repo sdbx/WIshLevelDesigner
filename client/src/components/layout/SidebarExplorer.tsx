@@ -349,17 +349,9 @@ export const SidebarExplorer: React.FC<SidebarExplorerProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => createEntry('pipeline')}
-              className="p-1 rounded hover:bg-[#eaeef2] text-indigo-600 cursor-pointer"
-              title="새 AI 파이프라인"
-            >
-              <Workflow className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
               onClick={() => createEntry('levelmap')}
               className="p-1 rounded hover:bg-[#eaeef2] text-purple-600 cursor-pointer"
-              title="새 레벨디자인 맵"
+              title="새 레벨디자인 / AI 보드"
             >
               <MapIcon className="w-3.5 h-3.5" />
             </button>

@@ -10,6 +10,7 @@ import { aiRouter } from './aiRouter.js';
 import { authRouter, invitesRouter } from './auth.js';
 import { UPLOADS_DIR } from './db.js';
 import { historyRouter } from './history.js';
+import { clearStalePipelineRunStates } from './pipelineRunner.js';
 import { uploadsRouter } from './uploads.js';
 import { setupYjsWebSocket } from './yjsServer.js';
 
@@ -60,6 +61,7 @@ app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
 const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 const { flush } = setupYjsWebSocket(wss);
+clearStalePipelineRunStates();
 
 server.on('upgrade', (request, socket, head) => {
   const url = new URL(request.url || '/', 'http://localhost');

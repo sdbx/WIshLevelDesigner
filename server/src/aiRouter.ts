@@ -13,6 +13,12 @@ import {
   type AiAuthMode,
   type ReasoningEffort,
 } from './aiService.js';
+import {
+  startPipelineJob,
+  stopPipelineJob,
+  type PipelineContainerType,
+  type PipelineRunMode,
+} from './pipelineRunner.js';
 
 export const aiRouter = Router();
 
@@ -138,4 +144,47 @@ aiRouter.post('/pipeline/run-node', requireAuth, async (req: AuthenticatedReques
       error: err instanceof Error ? err.message : 'AI 파이프라인 노드 실행 중 오류가 발생했습니다.',
     });
   }
+});
+
+aiRouter.post('/pipeline/start', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const containerType: PipelineContainerType =
+      req.body?.containerType === 'pipeline' ? 'pipeline' : 'levelmap';
+    const containerId = String(req.body?.containerId || '').trim();
+    const modeRaw = String(req.body?.mode || 'all');
+    const mode: PipelineRunMode =
+      modeRaw === 'only-this' || modeRaw === 'up-to-here' ? modeRaw : 'all';
+    const targetNodeId = req.body?.targetNodeId ? String(req.body.targetNodeId) : undefined;
+
+    if (!containerId) {
+      res.status(400).json({ error: '대상 보드/파이프라인 ID가 필요합니다.' });
+      return;
+    }
+
+    const actorLabel = req.user?.displayName || req.user?.username || 'member';
+    const result = startPipelineJob({
+      containerType,
+      containerId,
+      mode,
+      targetNodeId,
+      actorLabel,
+    });
+    res.status(202).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'AI 파이프라인 작업 시작 실패',
+    });
+  }
+});
+
+aiRouter.post('/pipeline/stop', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const containerType: PipelineContainerType =
+    req.body?.containerType === 'pipeline' ? 'pipeline' : 'levelmap';
+  const containerId = String(req.body?.containerId || '').trim();
+  if (!containerId) {
+    res.status(400).json({ error: '대상 보드/파이프라인 ID가 필요합니다.' });
+    return;
+  }
+  const result = stopPipelineJob(containerType, containerId);
+  res.json({ ok: true, ...result });
 });
