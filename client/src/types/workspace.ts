@@ -98,12 +98,21 @@ export interface LevelMapNode {
   y: number;
 }
 
+export type EdgeCurveStyle = 'bezier' | 'arc' | 'orthogonal' | 'straight';
+export type EdgeArrowStyle = 'none' | 'forward' | 'both';
+
 export interface LevelMapEdge {
   id: string;
   sourceNodeId: string;
   sourceDoorId: string;
   targetNodeId: string;
   targetDoorId: string;
+  label?: string;
+  color?: string;
+  curveStyle?: EdgeCurveStyle;
+  arrowStyle?: EdgeArrowStyle;
+  controlOffsetX?: number;
+  controlOffsetY?: number;
 }
 
 export interface LevelMapAiNode {

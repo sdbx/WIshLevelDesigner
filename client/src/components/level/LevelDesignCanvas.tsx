@@ -44,7 +44,10 @@ import {
 import type {
   AnnotationBox,
   DoorSide,
+  EdgeArrowStyle,
+  EdgeCurveStyle,
   EntityType,
+  LevelMapEdge,
   LevelMapNode,
   LevelMapRecord,
   PipelineEdge,
@@ -61,6 +64,141 @@ const ROOM_GRID_SIZE = 11;
 const GRID_STEP = 24;
 const CARD_SIZE = ROOM_GRID_SIZE * GRID_STEP; // 264px -> 11x11 exact 24px cells
 const NOTE_COLORS = ['#fef9c3', '#dbeafe', '#dcfce7', '#fce7f3', '#f3e8ff'];
+const EDGE_COLORS = [
+  '#6366f1',
+  '#ef4444',
+  '#f59e0b',
+  '#10b981',
+  '#0284c7',
+  '#9333ea',
+  '#ec4899',
+  '#475569',
+];
+
+function computeEdgeGeometry(
+  edge: LevelMapEdge,
+  p1: { x: number; y: number; nx: number; ny: number },
+  p2: { x: number; y: number; nx: number; ny: number },
+  srcNode: LevelMapNode
+): { dPath: string; midX: number; midY: number } {
+  const ox = edge.controlOffsetX || 0;
+  const oy = edge.controlOffsetY || 0;
+  const isSameDoor =
+    edge.sourceNodeId === edge.targetNodeId && edge.sourceDoorId === edge.targetDoorId;
+  const isSameNode = edge.sourceNodeId === edge.targetNodeId;
+  const style: EdgeCurveStyle = edge.curveStyle || (isSameNode ? 'arc' : 'bezier');
+
+  if (isSameDoor) {
+    const midX = p1.x + p1.nx * 64 + ox;
+    const midY = p1.y + p1.ny * 64 + oy;
+    const vx = midX - p1.x;
+    const vy = midY - p1.y;
+    const len = Math.hypot(vx, vy) || 1;
+    const ux = vx / len;
+    const uy = vy / len;
+    const perpX = -uy;
+    const perpY = ux;
+    const spread = Math.max(32, len * 0.65);
+    const c1x = p1.x + vx * (4 / 3) + perpX * spread;
+    const c1y = p1.y + vy * (4 / 3) + perpY * spread;
+    const c2x = p1.x + vx * (4 / 3) - perpX * spread;
+    const c2y = p1.y + vy * (4 / 3) - perpY * spread;
+    return {
+      dPath: `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p1.x} ${p1.y}`,
+      midX,
+      midY,
+    };
+  }
+
+  if (isSameNode) {
+    const cx = srcNode.x + CARD_SIZE / 2;
+    const cy = srcNode.y + CARD_SIZE / 2;
+    const mx0 = (p1.x + p2.x) / 2;
+    const my0 = (p1.y + p2.y) / 2;
+    let vx = mx0 - cx;
+    let vy = my0 - cy;
+    if (Math.hypot(vx, vy) < 12) {
+      vx = p1.nx + p2.nx;
+      vy = p1.ny + p2.ny;
+    }
+    const len = Math.hypot(vx, vy) || 1;
+    const ux = vx / len;
+    const uy = vy / len;
+    const midX = mx0 + ux * 84 + ox;
+    const midY = my0 + uy * 84 + oy;
+    const qx = 2 * midX - mx0;
+    const qy = 2 * midY - my0;
+    return {
+      dPath: `M ${p1.x} ${p1.y} Q ${qx} ${qy}, ${p2.x} ${p2.y}`,
+      midX,
+      midY,
+    };
+  }
+
+  if (style === 'straight') {
+    const midX = (p1.x + p2.x) / 2 + ox;
+    const midY = (p1.y + p2.y) / 2 + oy;
+    if (ox === 0 && oy === 0) {
+      return { dPath: `M ${p1.x} ${p1.y} L ${p2.x} ${p2.y}`, midX, midY };
+    }
+    return {
+      dPath: `M ${p1.x} ${p1.y} L ${midX} ${midY} L ${p2.x} ${p2.y}`,
+      midX,
+      midY,
+    };
+  }
+
+  if (style === 'orthogonal') {
+    const midX = (p1.x + p2.x) / 2 + ox;
+    const midY = (p1.y + p2.y) / 2 + oy;
+    if (Math.abs(p1.nx) >= 0.5) {
+      return {
+        dPath: `M ${p1.x} ${p1.y} L ${midX} ${p1.y} L ${midX} ${p2.y} L ${p2.x} ${p2.y}`,
+        midX,
+        midY: (p1.y + p2.y) / 2,
+      };
+    }
+    return {
+      dPath: `M ${p1.x} ${p1.y} L ${p1.x} ${midY} L ${p2.x} ${midY} L ${p2.x} ${p2.y}`,
+      midX: (p1.x + p2.x) / 2,
+      midY,
+    };
+  }
+
+  if (style === 'arc') {
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const perpX = -dy / len;
+    const perpY = dx / len;
+    const bulge = Math.max(48, Math.min(130, len * 0.28));
+    const mx0 = (p1.x + p2.x) / 2;
+    const my0 = (p1.y + p2.y) / 2;
+    const midX = mx0 + perpX * bulge + ox;
+    const midY = my0 + perpY * bulge + oy;
+    const qx = 2 * midX - mx0;
+    const qy = 2 * midY - my0;
+    return {
+      dPath: `M ${p1.x} ${p1.y} Q ${qx} ${qy}, ${p2.x} ${p2.y}`,
+      midX,
+      midY,
+    };
+  }
+
+  // Default 'bezier'
+  const dist = Math.max(60, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.4);
+  const c1x = p1.x + p1.nx * dist + ox * (4 / 3);
+  const c1y = p1.y + p1.ny * dist + oy * (4 / 3);
+  const c2x = p2.x + p2.nx * dist + ox * (4 / 3);
+  const c2y = p2.y + p2.ny * dist + oy * (4 / 3);
+  const midX = 0.125 * p1.x + 0.375 * c1x + 0.375 * c2x + 0.125 * p2.x;
+  const midY = 0.125 * p1.y + 0.375 * c1y + 0.375 * c2y + 0.125 * p2.y;
+  return {
+    dPath: `M ${p1.x} ${p1.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${p2.x} ${p2.y}`,
+    midX,
+    midY,
+  };
+}
 
 interface LevelDesignCanvasProps {
   mapId: string;
@@ -211,6 +349,16 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   const [uploadingNodeId, setUploadingNodeId] = useState<string | null>(null);
   const [dbPickVal, setDbPickVal] = useState('');
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const edgeLabelInputRef = useRef<HTMLInputElement | null>(null);
+  const [draggingDoor, setDraggingDoor] = useState<{
+    roomId: string;
+    nodeId: string;
+    doorId: string;
+    origX: number;
+    origY: number;
+    hoverX: number;
+    hoverY: number;
+  } | null>(null);
 
   const [dragState, setDragState] = useState<
     | {
@@ -248,6 +396,14 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
         startY: number;
         curX: number;
         curY: number;
+      }
+    | {
+        kind: 'edge-ctrl';
+        edgeId: string;
+        startX: number;
+        startY: number;
+        origOx: number;
+        origOy: number;
       }
     | {
         kind: 'pipe-wire';
@@ -489,6 +645,14 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     const cur = mapRef.current;
     updateLevelMap({ ...cur, edges: cur.edges.filter((e) => e.id !== edgeId) });
     if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
+  };
+
+  const updateEdge = (edgeId: string, patch: Partial<LevelMapEdge>) => {
+    const cur = mapRef.current;
+    updateLevelMap({
+      ...cur,
+      edges: cur.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
+    });
   };
 
   const toggleDoorAtCell = (room: RoomRecord, nodeId: string, gx: number, gy: number) => {
@@ -923,12 +1087,43 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
         width: Math.max(96, snap(dragState.origW + dx)),
         height: Math.max(48, snap(dragState.origH + dy)),
       });
+    } else if (dragState.kind === 'edge-ctrl') {
+      const dx = (e.clientX - dragState.startX) / zoom;
+      const dy = (e.clientY - dragState.startY) / zoom;
+      updateEdge(dragState.edgeId, {
+        controlOffsetX: Math.round(dragState.origOx + dx),
+        controlOffsetY: Math.round(dragState.origOy + dy),
+      });
     } else if (dragState.kind === 'wire' || dragState.kind === 'pipe-wire') {
       setDragState({ ...dragState, curX: pt.x, curY: pt.y });
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (draggingDoor) {
+      const { roomId, nodeId, doorId, origX, origY, hoverX, hoverY } = draggingDoor;
+      const rm = roomMap.get(roomId);
+      if (rm) {
+        const moved = hoverX !== origX || hoverY !== origY;
+        const occupied = (rm.doors || []).some(
+          (d) => d.id !== doorId && d.gridX === hoverX && d.gridY === hoverY
+        );
+        if (moved && !occupied) {
+          upsertRoom({
+            ...rm,
+            doors: (rm.doors || []).map((d) =>
+              d.id === doorId
+                ? { ...d, gridX: hoverX, gridY: hoverY, side: inferWallSide11(hoverX, hoverY) }
+                : d
+            ),
+          });
+        } else if (!moved) {
+          toggleDoorAtCell(rm, nodeId, origX, origY);
+        }
+      }
+      setDraggingDoor(null);
+    }
+
     if (dragState?.kind === 'pan' && dragState.isRightClick && dragState.rightTarget) {
       const moved = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
       if (moved < 5) {
@@ -958,40 +1153,29 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
 
   const completeWireToDoor = (targetNodeId: string, targetDoorId: string) => {
     if (!dragState || dragState.kind !== 'wire') return;
-    if (
-      dragState.sourceNodeId === targetNodeId &&
-      dragState.sourceDoorId === targetDoorId
-    ) {
+    const isSameDoor =
+      dragState.sourceNodeId === targetNodeId && dragState.sourceDoorId === targetDoorId;
+    const draggedDist = Math.hypot(dragState.curX - dragState.startX, dragState.curY - dragState.startY);
+    if (isSameDoor && draggedDist < 14) {
       setDragState(null);
       return;
     }
+    const isSelfRoom = dragState.sourceNodeId === targetNodeId;
     const cur = mapRef.current;
-    const exists = cur.edges.some(
-      (ed) =>
-        (ed.sourceNodeId === dragState.sourceNodeId &&
-          ed.sourceDoorId === dragState.sourceDoorId &&
-          ed.targetNodeId === targetNodeId &&
-          ed.targetDoorId === targetDoorId) ||
-        (ed.targetNodeId === dragState.sourceNodeId &&
-          ed.targetDoorId === dragState.sourceDoorId &&
-          ed.sourceNodeId === targetNodeId &&
-          ed.sourceDoorId === targetDoorId)
-    );
-    if (!exists) {
-      updateLevelMap({
-        ...cur,
-        edges: [
-          ...cur.edges,
-          {
-            id: `edge-${uuidv4().slice(0, 8)}`,
-            sourceNodeId: dragState.sourceNodeId,
-            sourceDoorId: dragState.sourceDoorId,
-            targetNodeId,
-            targetDoorId,
-          },
-        ],
-      });
-    }
+    const nextEdge: LevelMapEdge = {
+      id: `edge-${uuidv4().slice(0, 8)}`,
+      sourceNodeId: dragState.sourceNodeId,
+      sourceDoorId: dragState.sourceDoorId,
+      targetNodeId,
+      targetDoorId,
+      curveStyle: isSelfRoom ? 'arc' : 'bezier',
+      arrowStyle: isSelfRoom ? 'forward' : 'none',
+    };
+    updateLevelMap({
+      ...cur,
+      edges: [...cur.edges, nextEdge],
+    });
+    setSelectedEdgeId(nextEdge.id);
     setDragState(null);
   };
 
@@ -1011,6 +1195,13 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       className="h-full flex flex-col bg-[#f3f4f6] select-none"
       tabIndex={0}
       onKeyDown={(e) => {
+        if (
+          e.target instanceof HTMLInputElement ||
+          e.target instanceof HTMLTextAreaElement ||
+          (e.target as HTMLElement).isContentEditable
+        ) {
+          return;
+        }
         if (e.key === 'Delete') {
           if (selectedEdgeId) removeEdge(selectedEdgeId);
           if (selectedPipeEdgeId) removePipeEdge(selectedPipeEdgeId);
@@ -1396,7 +1587,39 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             data-canvas-bg="true"
             className="overflow-visible absolute top-0 left-0 w-1 h-1 pointer-events-none"
           >
-            {/* Room Door-to-Door Edges (Indigo/Purple) */}
+            <defs>
+              {[...EDGE_COLORS, '#dc2626'].map((col) => {
+                const key = col.replace('#', '');
+                return (
+                  <React.Fragment key={key}>
+                    <marker
+                      id={`arrow-end-${key}`}
+                      viewBox="0 0 10 10"
+                      refX="8"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto"
+                    >
+                      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={col} />
+                    </marker>
+                    <marker
+                      id={`arrow-start-${key}`}
+                      viewBox="0 0 10 10"
+                      refX="2"
+                      refY="5"
+                      markerWidth="6"
+                      markerHeight="6"
+                      orient="auto"
+                    >
+                      <path d="M 10 1.5 L 1 5 L 10 8.5 z" fill={col} />
+                    </marker>
+                  </React.Fragment>
+                );
+              })}
+            </defs>
+
+            {/* Room Door-to-Door Edges (Customizable Shapes, Colors, Arrows & Labels) */}
             {map.edges.map((edge) => {
               const srcNode = levelNodeMap.get(edge.sourceNodeId);
               const dstNode = levelNodeMap.get(edge.targetNodeId);
@@ -1409,15 +1632,24 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
 
               const p1 = getDoorPortCoords(srcNode, srcDoor);
               const p2 = getDoorPortCoords(dstNode, dstDoor);
-              const dist = Math.max(60, Math.hypot(p2.x - p1.x, p2.y - p1.y) * 0.4);
-              const dPath = `M ${p1.x} ${p1.y} C ${p1.x + p1.nx * dist} ${p1.y + p1.ny * dist}, ${
-                p2.x + p2.nx * dist
-              } ${p2.y + p2.ny * dist}, ${p2.x} ${p2.y}`;
+              const { dPath, midX, midY } = computeEdgeGeometry(edge, p1, p2, srcNode);
               const isSelected = selectedEdgeId === edge.id;
+              const baseColor = edge.color || '#6366f1';
+              const strokeColor = isSelected ? '#dc2626' : baseColor;
+              const markerKey = strokeColor.replace('#', '');
+              const arrowStyle = edge.arrowStyle || 'none';
+              const markerEnd =
+                arrowStyle === 'forward' || arrowStyle === 'both'
+                  ? `url(#arrow-end-${markerKey})`
+                  : undefined;
+              const markerStart =
+                arrowStyle === 'both' ? `url(#arrow-start-${markerKey})` : undefined;
 
               const onEdgePointerDown = (e: React.PointerEvent) => {
                 if (e.button === 2) {
                   const rect = containerRef.current?.getBoundingClientRect();
+                  setSelectedEdgeId(edge.id);
+                  setSelectedPipeEdgeId(null);
                   startRightPan(e, {
                     kind: 'edge',
                     edgeId: edge.id,
@@ -1437,17 +1669,64 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                     d={dPath}
                     fill="none"
                     stroke="transparent"
-                    strokeWidth={14}
+                    strokeWidth={16}
                     onPointerDown={onEdgePointerDown}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                      setTimeout(() => edgeLabelInputRef.current?.focus(), 20);
+                    }}
                   />
+                  {isSelected && (
+                    <path
+                      d={dPath}
+                      fill="none"
+                      stroke="rgba(220,38,38,0.22)"
+                      strokeWidth={9}
+                      strokeLinecap="round"
+                      className="pointer-events-none"
+                    />
+                  )}
                   <path
                     d={dPath}
                     fill="none"
-                    stroke={isSelected ? '#dc2626' : '#6366f1'}
+                    stroke={strokeColor}
                     strokeWidth={isSelected ? 3.5 : 2.5}
                     strokeLinecap="round"
+                    markerEnd={markerEnd}
+                    markerStart={markerStart}
                     onPointerDown={onEdgePointerDown}
+                    onDoubleClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedEdgeId(edge.id);
+                      setTimeout(() => edgeLabelInputRef.current?.focus(), 20);
+                    }}
                   />
+                  {isSelected && (
+                    <circle
+                      cx={midX}
+                      cy={midY}
+                      r={7}
+                      fill="#ffffff"
+                      stroke="#dc2626"
+                      strokeWidth={2.5}
+                      className="cursor-move"
+                      onPointerDown={(e) => {
+                        if (e.button !== 0) return;
+                        e.stopPropagation();
+                        setDragState({
+                          kind: 'edge-ctrl',
+                          edgeId: edge.id,
+                          startX: e.clientX,
+                          startY: e.clientY,
+                          origOx: edge.controlOffsetX || 0,
+                          origOy: edge.controlOffsetY || 0,
+                        });
+                      }}
+                    >
+                      <title>드래그하여 연결선 곡률/위치 조절</title>
+                    </circle>
+                  )}
                 </g>
               );
             })}
@@ -1714,14 +1993,14 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                 </div>
 
                 {roomViewMode === 'grid' ? (
-                  /* 11x11 Mini Grid Mode with Click-to-Place Doors */
-                  <div className="flex-1 relative p-1.5 flex flex-col overflow-hidden bg-[#fcfcfd] rounded-b-[10px]">
+                  /* 11x11 Mini Grid Mode with Click & Drag-to-Move Doors */
+                  <div className="flex-1 relative p-1.5 flex flex-col items-center justify-between overflow-hidden bg-[#fcfcfd] rounded-b-[10px]">
                     <div
                       style={{
                         gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
                         gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
                       }}
-                      className="flex-1 relative border border-[#cbd5e1] rounded bg-white grid overflow-hidden"
+                      className="w-[198px] h-[198px] shrink-0 relative border border-[#cbd5e1] rounded bg-white grid overflow-hidden"
                     >
                       {Array.from({ length: ROOM_GRID_SIZE * ROOM_GRID_SIZE }).map((_, idx) => {
                         const gx = idx % ROOM_GRID_SIZE;
@@ -1729,25 +2008,73 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                         const doorHere = (room.doors || []).find(
                           (d) => d.gridX === gx && d.gridY === gy
                         );
+                        const isEdge =
+                          gx === 0 ||
+                          gx === ROOM_GRID_SIZE - 1 ||
+                          gy === 0 ||
+                          gy === ROOM_GRID_SIZE - 1;
+                        const isDropTarget =
+                          draggingDoor &&
+                          draggingDoor.nodeId === node.id &&
+                          draggingDoor.hoverX === gx &&
+                          draggingDoor.hoverY === gy &&
+                          (draggingDoor.origX !== gx || draggingDoor.origY !== gy);
+                        const isBeingDragged =
+                          draggingDoor &&
+                          draggingDoor.nodeId === node.id &&
+                          doorHere?.id === draggingDoor.doorId;
+
                         return (
                           <div
                             key={`${gx}-${gy}`}
                             data-grid-cell="true"
                             onPointerDown={(e) => {
-                              if (e.button === 0) e.stopPropagation();
+                              if (e.button !== 0) return;
+                              e.stopPropagation();
+                              if (doorHere) {
+                                setDraggingDoor({
+                                  roomId: room.id,
+                                  nodeId: node.id,
+                                  doorId: doorHere.id,
+                                  origX: gx,
+                                  origY: gy,
+                                  hoverX: gx,
+                                  hoverY: gy,
+                                });
+                              }
+                            }}
+                            onPointerEnter={() => {
+                              if (draggingDoor && draggingDoor.nodeId === node.id) {
+                                setDraggingDoor((prev) =>
+                                  prev ? { ...prev, hoverX: gx, hoverY: gy } : null
+                                );
+                              }
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              toggleDoorAtCell(room, node.id, gx, gy);
+                              if (!doorHere && !draggingDoor) {
+                                toggleDoorAtCell(room, node.id, gx, gy);
+                              }
                             }}
-                            className={`border border-[#f1f5f9] flex items-center justify-center cursor-pointer transition-colors ${
+                            onContextMenu={(e) => {
+                              if (doorHere) {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                toggleDoorAtCell(room, node.id, gx, gy);
+                              }
+                            }}
+                            className={`border border-[#f1f5f9] flex items-center justify-center transition-colors ${
                               doorHere
-                                ? 'bg-purple-200/90 hover:bg-rose-200'
-                                : 'hover:bg-purple-100/70'
-                            }`}
+                                ? `bg-purple-200/90 hover:bg-purple-300 cursor-grab active:cursor-grabbing ${
+                                    isBeingDragged ? 'opacity-45' : ''
+                                  }`
+                                : `${
+                                    isEdge ? 'bg-slate-50/90' : 'bg-white'
+                                  } hover:bg-purple-100/80 cursor-pointer`
+                            } ${isDropTarget ? 'ring-2 ring-inset ring-purple-600 bg-purple-100' : ''}`}
                             title={
                               doorHere
-                                ? `${doorHere.label} (${gx},${gy}) · 클릭하여 문 삭제`
+                                ? `${doorHere.label} (${gx},${gy}) · 드래그 이동 · 클릭/우클릭 삭제`
                                 : `(${gx},${gy}) 클릭하여 문 추가`
                             }
                           >
@@ -2485,6 +2812,59 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
               );
             })}
 
+          {/* Edge Text Labels Overlay (HTML pills positioned at curve midpoints) */}
+          {map.edges.map((edge) => {
+            if (!edge.label?.trim()) return null;
+            const srcNode = levelNodeMap.get(edge.sourceNodeId);
+            const dstNode = levelNodeMap.get(edge.targetNodeId);
+            if (!srcNode || !dstNode) return null;
+            const srcRoom = roomMap.get(srcNode.roomId);
+            const dstRoom = roomMap.get(dstNode.roomId);
+            const srcDoor = srcRoom?.doors.find((d) => d.id === edge.sourceDoorId);
+            const dstDoor = dstRoom?.doors.find((d) => d.id === edge.targetDoorId);
+            if (!srcDoor || !dstDoor) return null;
+            const p1 = getDoorPortCoords(srcNode, srcDoor);
+            const p2 = getDoorPortCoords(dstNode, dstDoor);
+            const { midX, midY } = computeEdgeGeometry(edge, p1, p2, srcNode);
+            const isSelected = selectedEdgeId === edge.id;
+            const col = edge.color || '#6366f1';
+
+            return (
+              <div
+                key={`elabel-${edge.id}`}
+                style={{
+                  left: midX,
+                  top: midY - (isSelected ? 22 : 0),
+                  transform: 'translate(-50%, -50%)',
+                  borderColor: isSelected ? '#dc2626' : col,
+                }}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  setSelectedEdgeId(edge.id);
+                  setSelectedPipeEdgeId(null);
+                  if (e.button === 0) {
+                    setDragState({
+                      kind: 'edge-ctrl',
+                      edgeId: edge.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origOx: edge.controlOffsetX || 0,
+                      origOy: edge.controlOffsetY || 0,
+                    });
+                  }
+                }}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedEdgeId(edge.id);
+                  setTimeout(() => edgeLabelInputRef.current?.focus(), 20);
+                }}
+                className="absolute px-2 py-0.5 rounded-full bg-white/95 border shadow-xs text-[11px] font-semibold text-[#1f2328] whitespace-nowrap cursor-move select-none z-20"
+              >
+                <span style={{ color: col }}>{edge.label}</span>
+              </div>
+            );
+          })}
+
           {/* Collaborator Live Cursors */}
           {remoteCursors.map((peer) => (
             <div
@@ -2841,17 +3221,43 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             )}
 
             {contextMenu.kind === 'edge' && (
-              <button
-                type="button"
-                onClick={() => {
-                  removeEdge(contextMenu.edgeId);
-                  setContextMenu(null);
-                }}
-                className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 flex items-center gap-2 cursor-pointer"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                방 연결선 삭제
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedEdgeId(contextMenu.edgeId);
+                    setContextMenu(null);
+                    setTimeout(() => edgeLabelInputRef.current?.focus(), 20);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-blue-600" />
+                  링크 텍스트 / 스타일 편집
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateEdge(contextMenu.edgeId, { curveStyle: 'arc', arrowStyle: 'forward' });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-indigo-600" />
+                  순환 아치 화살표로 전환
+                </button>
+                <div className="my-1 border-t border-[#e5e7eb]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeEdge(contextMenu.edgeId);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  방 연결선 삭제
+                </button>
+              </>
             )}
 
             {contextMenu.kind === 'pipe-edge' && (
@@ -2902,6 +3308,120 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             )}
           </div>
         )}
+      {/* Floating Selected Link (Edge) Inspector Bar */}
+      {(() => {
+        const selectedEdge = selectedEdgeId
+          ? map.edges.find((e) => e.id === selectedEdgeId)
+          : undefined;
+        if (!selectedEdge) return null;
+        const curStyle: EdgeCurveStyle = selectedEdge.curveStyle || 'bezier';
+        const curArrow: EdgeArrowStyle = selectedEdge.arrowStyle || 'none';
+        const curColor = selectedEdge.color || '#6366f1';
+
+        return (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute bottom-4 left-1/2 -translate-x-1/2 z-40 bg-white/95 backdrop-blur-sm border border-[#d0d7de] rounded-xl shadow-2xl px-3 py-2 flex flex-wrap items-center gap-2.5 text-xs max-w-[95vw]"
+          >
+            <span className="font-bold text-[#1f2328] text-[11px] shrink-0">링크 설정</span>
+
+            <input
+              ref={edgeLabelInputRef}
+              type="text"
+              value={selectedEdge.label || ''}
+              onChange={(e) => updateEdge(selectedEdge.id, { label: e.target.value })}
+              placeholder="링크 텍스트 (예: 열쇠 필요, 순환 통로)..."
+              className="w-44 px-2 py-1 text-xs border border-[#d0d7de] rounded-md bg-white focus:outline-none focus:border-blue-500"
+            />
+
+            <div className="flex items-center gap-1 border-l border-[#e5e7eb] pl-2">
+              {EDGE_COLORS.map((col) => (
+                <button
+                  key={col}
+                  type="button"
+                  onClick={() => updateEdge(selectedEdge.id, { color: col })}
+                  style={{ backgroundColor: col }}
+                  className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                    curColor === col
+                      ? 'ring-2 ring-offset-1 ring-slate-800 scale-110'
+                      : 'hover:scale-110'
+                  }`}
+                  title={`색상: ${col}`}
+                />
+              ))}
+            </div>
+
+            <div className="inline-flex items-center rounded-lg border border-[#d0d7de] bg-[#f6f8fa] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'bezier', label: '곡선' },
+                  { id: 'arc', label: '아치/순환' },
+                  { id: 'orthogonal', label: '직각' },
+                  { id: 'straight', label: '직선' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateEdge(selectedEdge.id, { curveStyle: opt.id })}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    curStyle === opt.id
+                      ? 'bg-white text-blue-700 font-semibold shadow-2xs'
+                      : 'text-[#57606a] hover:text-[#1f2328]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="inline-flex items-center rounded-lg border border-[#d0d7de] bg-[#f6f8fa] p-0.5 text-[11px]">
+              {(
+                [
+                  { id: 'none', label: '선' },
+                  { id: 'forward', label: '→' },
+                  { id: 'both', label: '↔' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => updateEdge(selectedEdge.id, { arrowStyle: opt.id })}
+                  className={`px-2 py-0.5 rounded-md cursor-pointer ${
+                    curArrow === opt.id
+                      ? 'bg-white text-indigo-700 font-semibold shadow-2xs'
+                      : 'text-[#57606a] hover:text-[#1f2328]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            {(selectedEdge.controlOffsetX || selectedEdge.controlOffsetY) ? (
+              <button
+                type="button"
+                onClick={() =>
+                  updateEdge(selectedEdge.id, { controlOffsetX: 0, controlOffsetY: 0 })
+                }
+                className="px-2 py-1 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] text-[#57606a] cursor-pointer"
+                title="드래그한 곡률 초기화"
+              >
+                곡률 초기화
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => removeEdge(selectedEdge.id)}
+              className="px-2 py-1 rounded bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <Trash2 className="w-3 h-3" />
+              삭제
+            </button>
+          </div>
+        );
+      })()}
       </div>
 
       <ImageLightboxModal

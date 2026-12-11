@@ -40,6 +40,13 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
   const [itemPick, setItemPick] = useState('');
   const [uploading, setUploading] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [draggingDoor, setDraggingDoor] = useState<{
+    doorId: string;
+    origX: number;
+    origY: number;
+    hoverX: number;
+    hoverY: number;
+  } | null>(null);
 
   const patchRoom = (patch: Partial<RoomRecord>) => {
     upsertRoom({ ...room, ...patch });
@@ -445,7 +452,7 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
         <div className="flex items-center justify-between">
           <span className="font-semibold text-[#1f2328] flex items-center gap-1.5">
             <DoorOpen className="w-3.5 h-3.5 text-purple-600" />
-            문 위치 ({room.doors?.length || 0}) · 11×11 클릭 배치
+            문 위치 ({room.doors?.length || 0})
           </span>
           <button
             type="button"
@@ -456,38 +463,107 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
           </button>
         </div>
 
-        {/* Clickable 11x11 Mini Door Grid */}
-        <div
-          style={{
-            gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
-            gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
-          }}
-          className="w-full max-w-[220px] aspect-square mx-auto grid border border-[#cbd5e1] rounded-md bg-white overflow-hidden"
-        >
-          {Array.from({ length: 121 }).map((_, idx) => {
-            const gx = idx % 11;
-            const gy = Math.floor(idx / 11);
-            const doorHere = (room.doors || []).find((d) => d.gridX === gx && d.gridY === gy);
-            return (
-              <button
-                key={`${gx}-${gy}`}
-                type="button"
-                onClick={() => toggleDoorAtCell(gx, gy)}
-                className={`border border-[#f1f5f9] flex items-center justify-center cursor-pointer transition-colors ${
-                  doorHere
-                    ? 'bg-purple-200 hover:bg-rose-200'
-                    : 'hover:bg-purple-100'
-                }`}
-                title={
-                  doorHere
-                    ? `${doorHere.label} (${gx},${gy}) · 클릭하여 삭제`
-                    : `(${gx},${gy}) 클릭하여 문 추가`
-                }
-              >
-                {doorHere && <span className="w-2 h-2 rounded-full bg-purple-700 block" />}
-              </button>
-            );
-          })}
+        {/* Clickable & Draggable 11x11 Mini Door Grid */}
+        <div className="space-y-1">
+          <div
+            onPointerUp={() => {
+              if (!draggingDoor) return;
+              const { doorId, origX, origY, hoverX, hoverY } = draggingDoor;
+              const moved = hoverX !== origX || hoverY !== origY;
+              const occupied = (room.doors || []).some(
+                (d) => d.id !== doorId && d.gridX === hoverX && d.gridY === hoverY
+              );
+              if (moved && !occupied) {
+                const distTop = hoverY;
+                const distBottom = 10 - hoverY;
+                const distLeft = hoverX;
+                const distRight = 10 - hoverX;
+                const min = Math.min(distTop, distBottom, distLeft, distRight);
+                const side: DoorSide =
+                  min === distTop
+                    ? 'top'
+                    : min === distRight
+                      ? 'right'
+                      : min === distBottom
+                        ? 'bottom'
+                        : 'left';
+                updateDoor(doorId, { gridX: hoverX, gridY: hoverY, side });
+              } else if (!moved) {
+                toggleDoorAtCell(origX, origY);
+              }
+              setDraggingDoor(null);
+            }}
+            onPointerLeave={() => {
+              if (draggingDoor) setDraggingDoor(null);
+            }}
+            style={{
+              gridTemplateColumns: 'repeat(11, minmax(0, 1fr))',
+              gridTemplateRows: 'repeat(11, minmax(0, 1fr))',
+            }}
+            className="w-full max-w-[220px] aspect-square mx-auto grid border border-[#cbd5e1] rounded-md bg-white overflow-hidden select-none shadow-2xs"
+          >
+            {Array.from({ length: 121 }).map((_, idx) => {
+              const gx = idx % 11;
+              const gy = Math.floor(idx / 11);
+              const doorHere = (room.doors || []).find((d) => d.gridX === gx && d.gridY === gy);
+              const isEdge = gx === 0 || gx === 10 || gy === 0 || gy === 10;
+              const isDropTarget =
+                draggingDoor &&
+                draggingDoor.hoverX === gx &&
+                draggingDoor.hoverY === gy &&
+                (draggingDoor.origX !== gx || draggingDoor.origY !== gy);
+
+              return (
+                <div
+                  key={`${gx}-${gy}`}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0) return;
+                    if (doorHere) {
+                      e.stopPropagation();
+                      setDraggingDoor({
+                        doorId: doorHere.id,
+                        origX: gx,
+                        origY: gy,
+                        hoverX: gx,
+                        hoverY: gy,
+                      });
+                    }
+                  }}
+                  onPointerEnter={() => {
+                    if (draggingDoor) {
+                      setDraggingDoor((prev) =>
+                        prev ? { ...prev, hoverX: gx, hoverY: gy } : null
+                      );
+                    }
+                  }}
+                  onClick={() => {
+                    if (!doorHere && !draggingDoor) toggleDoorAtCell(gx, gy);
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    if (doorHere) removeDoor(doorHere.id);
+                  }}
+                  className={`border border-[#f1f5f9] flex items-center justify-center transition-colors ${
+                    doorHere
+                      ? 'bg-purple-200 hover:bg-purple-300 cursor-grab active:cursor-grabbing'
+                      : `${isEdge ? 'bg-slate-50/90' : 'bg-white'} hover:bg-purple-100 cursor-pointer`
+                  } ${isDropTarget ? 'ring-2 ring-inset ring-purple-600 bg-purple-100' : ''}`}
+                  title={
+                    doorHere
+                      ? `${doorHere.label} (${gx},${gy}) · 드래그 이동 · 클릭/우클릭 삭제`
+                      : `(${gx},${gy}) 클릭하여 문 추가`
+                  }
+                >
+                  {doorHere && (
+                    <span className="w-2 h-2 rounded-full bg-purple-700 block pointer-events-none" />
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <p className="text-[10px] text-center text-[#8c959f]">
+            빈 칸 클릭: 문 추가 · 문 드래그: 위치 이동 · 문 클릭/우클릭: 삭제
+          </p>
         </div>
 
         <div className="space-y-1.5">

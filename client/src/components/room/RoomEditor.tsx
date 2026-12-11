@@ -36,6 +36,13 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
 
   const [toolMode, setToolMode] = useState<'select' | 'door'>('select');
   const [selectedDoorId, setSelectedDoorId] = useState<string | null>(null);
+  const [draggingDoor, setDraggingDoor] = useState<{
+    doorId: string;
+    origX: number;
+    origY: number;
+    hoverX: number;
+    hoverY: number;
+  } | null>(null);
   const [dragAnn, setDragAnn] = useState<
     | { kind: 'move'; annId: string; startX: number; startY: number; origX: number; origY: number }
     | { kind: 'resize'; annId: string; startX: number; startY: number; origW: number; origH: number }
@@ -299,7 +306,30 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
         <div
           className="flex-1 overflow-auto p-28 flex items-center justify-center"
           onPointerMove={handleGridPointerMove}
-          onPointerUp={() => setDragAnn(null)}
+          onPointerUp={() => {
+            if (draggingDoor) {
+              const { doorId, origX, origY, hoverX, hoverY } = draggingDoor;
+              const moved = hoverX !== origX || hoverY !== origY;
+              const occupied = room.doors.some(
+                (d) => d.id !== doorId && d.gridX === hoverX && d.gridY === hoverY
+              );
+              if (moved && !occupied) {
+                upsertRoom({
+                  ...room,
+                  doors: room.doors.map((d) =>
+                    d.id === doorId
+                      ? { ...d, gridX: hoverX, gridY: hoverY, side: inferWallSide(hoverX, hoverY) }
+                      : d
+                  ),
+                });
+                setSelectedDoorId(doorId);
+              } else if (!moved) {
+                handleCellClick(origX, origY);
+              }
+              setDraggingDoor(null);
+            }
+            setDragAnn(null);
+          }}
         >
           <div
             ref={gridRef}
@@ -313,6 +343,14 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
               const gx = idx % ROOM_GRID_SIZE;
               const gy = Math.floor(idx / ROOM_GRID_SIZE);
               const doorHere = room.doors.find((d) => d.gridX === gx && d.gridY === gy);
+              const isEdge = gx === 0 || gx === ROOM_GRID_SIZE - 1 || gy === 0 || gy === ROOM_GRID_SIZE - 1;
+              const isCenter = gx === 5 && gy === 5;
+              const isDropTarget =
+                draggingDoor &&
+                draggingDoor.hoverX === gx &&
+                draggingDoor.hoverY === gy &&
+                (draggingDoor.origX !== gx || draggingDoor.origY !== gy);
+              const isBeingDragged = draggingDoor && doorHere?.id === draggingDoor.doorId;
 
               const sideBorderClass = doorHere
                 ? doorHere.side === 'top'
@@ -327,21 +365,60 @@ export const RoomEditor: React.FC<RoomEditorProps> = ({
               return (
                 <div
                   key={`${gx}-${gy}`}
-                  onClick={() => handleCellClick(gx, gy)}
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || !doorHere) return;
+                    e.stopPropagation();
+                    setDraggingDoor({
+                      doorId: doorHere.id,
+                      origX: gx,
+                      origY: gy,
+                      hoverX: gx,
+                      hoverY: gy,
+                    });
+                  }}
+                  onPointerEnter={() => {
+                    if (draggingDoor) {
+                      setDraggingDoor((prev) =>
+                        prev ? { ...prev, hoverX: gx, hoverY: gy } : null
+                      );
+                    }
+                  }}
+                  onClick={() => {
+                    if (!doorHere) handleCellClick(gx, gy);
+                  }}
                   onContextMenu={(e) => handleCellRightClick(e, gx, gy)}
+                  title={
+                    doorHere
+                      ? `${doorHere.label} (${gx},${gy}) · 드래그하여 이동 · 우클릭으로 삭제`
+                      : toolMode === 'door'
+                        ? `(${gx},${gy}) 클릭하여 문 배치`
+                        : `(${gx},${gy}) 우클릭으로 문 추가`
+                  }
                   className={`border border-[#eaeef2] relative flex items-center justify-center transition-colors ${
-                    toolMode === 'door' ? 'hover:bg-purple-50 cursor-crosshair' : 'hover:bg-[#f6f8fa]'
-                  } ${doorHere ? `bg-purple-100/80 ${sideBorderClass}` : ''}`}
+                    doorHere
+                      ? `bg-purple-100/90 ${sideBorderClass} cursor-grab active:cursor-grabbing ${
+                          isBeingDragged ? 'opacity-45' : ''
+                        }`
+                      : toolMode === 'door'
+                        ? `${isEdge ? 'bg-slate-50/80' : 'bg-white'} hover:bg-purple-50 cursor-crosshair`
+                        : `${isEdge ? 'bg-slate-50/80' : 'bg-white'} hover:bg-[#f6f8fa]`
+                  } ${isDropTarget ? 'ring-2 ring-inset ring-purple-600 bg-purple-100' : ''}`}
                 >
                   {doorHere ? (
-                    <div className="flex flex-col items-center justify-center text-purple-800 px-0.5">
+                    <div className="flex flex-col items-center justify-center text-purple-800 px-0.5 pointer-events-none">
                       <DoorOpen className="w-3.5 h-3.5" />
-                      <span className="text-[9px] font-bold truncate max-w-[40px]">
+                      <span className="text-[9px] font-bold truncate max-w-[38px]">
                         {doorHere.label}
                       </span>
                     </div>
+                  ) : isDropTarget ? (
+                    <DoorOpen className="w-3.5 h-3.5 text-purple-600 opacity-75 pointer-events-none" />
                   ) : (
-                    <span className="text-[9px] text-[#d0d7de] pointer-events-none">
+                    <span
+                      className={`text-[9px] pointer-events-none ${
+                        isCenter ? 'text-purple-400 font-bold' : 'text-[#d0d7de]'
+                      }`}
+                    >
                       {gx},{gy}
                     </span>
                   )}
