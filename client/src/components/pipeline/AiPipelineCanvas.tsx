@@ -9,6 +9,7 @@ import {
   FileText,
   Globe,
   Image as ImageIcon,
+  ImagePlus,
   Loader2,
   Pencil,
   Play,
@@ -25,7 +26,7 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { runAiPipelineNodeApi } from '../../lib/api';
+import { runAiPipelineNodeApi, uploadImageFile } from '../../lib/api';
 import type {
   EntityType,
   PipelineEdge,
@@ -34,6 +35,7 @@ import type {
   PipelineRecord,
 } from '../../types/workspace';
 import { MentionEditor } from '../editor/MentionEditor';
+import { ImageLightboxModal } from '../common/ImageLightboxModal';
 
 const GRID_STEP = 24;
 
@@ -99,6 +101,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   const [contextMenu, setContextMenu] = useState<PipelineContextMenu | null>(null);
   const [wireDropMenu, setWireDropMenu] = useState<WireDropMenuState | null>(null);
   const [editingTitleNodeId, setEditingTitleNodeId] = useState<string | null>(null);
+  const [uploadingNodeId, setUploadingNodeId] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const runCancelledRef = useRef(false);
@@ -200,6 +203,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     const cur = pipelineRef.current;
     const defaults: Record<PipelineNodeType, { title: string; width: number }> = {
       text: { title: '텍스트 / DB 입력', width: 288 },
+      image: { title: '참고 이미지 입력', width: 288 },
       ai: {
         title: `AI 프롬프트 ${cur.nodes.filter((n) => n.type === 'ai').length + 1}`,
         width: 336,
@@ -251,7 +255,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
   const addNodeFromWireDrop = (type: PipelineNodeType) => {
     if (!wireDropMenu) return;
     const cur = pipelineRef.current;
-    const widthGuess = type === 'ai' ? 336 : type === 'text' ? 288 : 312;
+    const widthGuess = type === 'ai' ? 336 : type === 'text' || type === 'image' ? 288 : 312;
     const nx =
       wireDropMenu.fromSide === 'out'
         ? wireDropMenu.canvasX
@@ -349,6 +353,19 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
     });
   };
 
+  const handleNodeImageUpload = async (nodeId: string, file: File) => {
+    if (!file.type.startsWith('image/')) return;
+    setUploadingNodeId(nodeId);
+    try {
+      const url = await uploadImageFile(file);
+      patchNode(nodeId, { imageUrl: url });
+    } catch (err) {
+      setWarningMsg(err instanceof Error ? err.message : '이미지 업로드 실패');
+    } finally {
+      setUploadingNodeId(null);
+    }
+  };
+
   const removeNode = (nodeId: string) => {
     const cur = pipelineRef.current;
     updatePipeline({
@@ -436,11 +453,39 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
       return updated;
     }
 
+    if (node.type === 'image') {
+      const imgSummary = [
+        node.imageUrl ? `[참고 이미지 URL: ${node.imageUrl}]` : '',
+        node.content ? `설명/메모: ${node.content}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      const updated: PipelineNode = {
+        ...node,
+        cachedOutput: imgSummary,
+        cachedImageUrl: node.imageUrl,
+        cachedAt: new Date().toISOString(),
+      };
+      nodeStateMap.set(node.id, updated);
+      return updated;
+    }
+
     if (node.type === 'output-text' || node.type === 'output-image') {
       const texts = incoming
-        .map((n) => (n.type === 'text' ? n.content : n.cachedOutput || ''))
+        .map((n) => {
+          if (n.type === 'text') return n.content;
+          if (n.type === 'image') {
+            return [
+              n.imageUrl ? `[참고 이미지 URL: ${n.imageUrl}]` : '',
+              n.content || '',
+            ]
+              .filter(Boolean)
+              .join('\n');
+          }
+          return n.cachedOutput || '';
+        })
         .filter(Boolean);
-      const imageUrl = incoming.map((n) => n.cachedImageUrl).find(Boolean);
+      const imageUrl = incoming.map((n) => n.cachedImageUrl || n.imageUrl).find(Boolean);
       const updated: PipelineNode = {
         ...node,
         cachedOutput: texts.join('\n\n---\n\n'),
@@ -453,7 +498,22 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
 
     const upstreamInputs = incoming.map((src) => ({
       label: src.title,
-      content: src.type === 'text' ? src.content : src.cachedOutput || '',
+      content:
+        src.type === 'text'
+          ? src.content
+          : src.type === 'image'
+            ? [
+                src.imageUrl ? `[참고 이미지 URL: ${src.imageUrl}]` : '',
+                src.content ? `이미지 설명: ${src.content}` : '',
+              ]
+                .filter(Boolean)
+                .join('\n')
+            : [
+                src.cachedOutput || '',
+                src.cachedImageUrl ? `[이미지 URL: ${src.cachedImageUrl}]` : '',
+              ]
+                .filter(Boolean)
+                .join('\n'),
     }));
 
     const downstreamNodes = edges
@@ -520,6 +580,8 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
               missingCacheNames.push(src.title);
             } else if (src.type === 'text' && !src.content.trim()) {
               missingCacheNames.push(`${src.title}(비어있음)`);
+            } else if (src.type === 'image' && !src.imageUrl && !src.content.trim()) {
+              missingCacheNames.push(`${src.title}(이미지 없음)`);
             }
             checkAncestors(src.id);
           }
@@ -736,6 +798,14 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
           >
             <FileText className="w-3.5 h-3.5 text-slate-600" />
             + 텍스트 노드
+          </button>
+          <button
+            type="button"
+            onClick={() => addNode('image')}
+            className="px-2.5 py-1.5 bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-200 text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+            + 이미지 입력
           </button>
           <button
             type="button"
@@ -1098,6 +1168,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
             const isRunning = !!runningNodeIds[node.id];
             const headerColors: Record<PipelineNodeType, string> = {
               text: 'bg-slate-50 border-slate-200 text-slate-800',
+              image: 'bg-cyan-50 border-cyan-200 text-cyan-900',
               ai: 'bg-blue-50 border-blue-200 text-blue-900',
               'output-text': 'bg-emerald-50 border-emerald-200 text-emerald-900',
               'output-image': 'bg-purple-50 border-purple-200 text-purple-900',
@@ -1158,6 +1229,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 >
                   <div className="flex items-center gap-1.5 min-w-0 flex-1">
                     {node.type === 'text' && <FileText className="w-3.5 h-3.5 shrink-0" />}
+                    {node.type === 'image' && <ImagePlus className="w-3.5 h-3.5 text-cyan-600 shrink-0" />}
                     {node.type === 'ai' && <Bot className="w-3.5 h-3.5 text-blue-600 shrink-0" />}
                     {node.type === 'output-text' && (
                       <FilePlus2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
@@ -1226,6 +1298,125 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                       placeholder="텍스트 입력 또는 / 로 DB 객체 연결..."
                       onSelectEntity={onInspect}
                     />
+                  )}
+
+                  {node.type === 'image' && (
+                    <div
+                      className="space-y-2"
+                      onPaste={(e) => {
+                        const file = Array.from(e.clipboardData?.files || []).find((f) =>
+                          f.type.startsWith('image/')
+                        );
+                        if (file) {
+                          e.preventDefault();
+                          void handleNodeImageUpload(node.id, file);
+                        }
+                      }}
+                    >
+                      <div className="min-h-[112px] rounded-lg bg-[#f9fafb] border border-[#e5e7eb] flex items-center justify-center overflow-hidden p-1.5 relative group">
+                        {node.imageUrl ? (
+                          <>
+                            <img
+                              src={node.imageUrl}
+                              alt={node.title}
+                              onClick={() => setLightboxUrl(node.imageUrl!)}
+                              className="max-h-40 w-full object-contain cursor-zoom-in rounded"
+                              title="클릭하여 확대 보기"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => patchNode(node.id, { imageUrl: undefined })}
+                              className="absolute top-1.5 right-1.5 p-1 rounded bg-black/60 text-white opacity-0 group-hover:opacity-100 cursor-pointer"
+                              title="이미지 제거"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-[11px] text-[#8c959f] text-center px-3">
+                            이미지 업로드, Ctrl+V 붙여넣기 또는 아래 DB 참고 이미지를 선택하세요.
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <label className="px-2 py-1 rounded border border-[#d0d7de] bg-white hover:bg-[#f6f8fa] text-[11px] font-medium text-[#1f2328] cursor-pointer shrink-0">
+                          {uploadingNodeId === node.id ? '업로드 중...' : '+ 파일'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              if (file) void handleNodeImageUpload(node.id, file);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) return;
+                            const [kind, rest] = val.split('::');
+                            const [eid, imgIdxStr] = rest.split('#');
+                            const idx = Number(imgIdxStr || 0);
+                            if (kind === 'item') {
+                              const it = items.find((x) => x.id === eid);
+                              const url = it?.images?.[idx];
+                              if (url) {
+                                patchNode(node.id, {
+                                  imageUrl: url,
+                                  content: node.content.trim()
+                                    ? node.content
+                                    : `[[item:${it.id}]] 참고 이미지`,
+                                });
+                              }
+                            } else if (kind === 'room') {
+                              const rm = rooms.find((x) => x.id === eid);
+                              const url = rm?.images?.[idx];
+                              if (url) {
+                                patchNode(node.id, {
+                                  imageUrl: url,
+                                  content: node.content.trim()
+                                    ? node.content
+                                    : `[[room:${rm.id}]] 참고 이미지`,
+                                });
+                              }
+                            }
+                          }}
+                          className="flex-1 min-w-0 px-2 py-1 text-[11px] bg-white border border-[#d0d7de] rounded"
+                        >
+                          <option value="">DB 참고 이미지...</option>
+                          {items
+                            .filter((i) => (i.images || []).length > 0)
+                            .map((i) =>
+                              (i.images || []).map((_, idx) => (
+                                <option key={`${i.id}-${idx}`} value={`item::${i.id}#${idx}`}>
+                                  [아이템] {i.name} #{idx + 1}
+                                </option>
+                              ))
+                            )}
+                          {rooms
+                            .filter((r) => (r.images || []).length > 0)
+                            .map((r) =>
+                              (r.images || []).map((_, idx) => (
+                                <option key={`${r.id}-${idx}`} value={`room::${r.id}#${idx}`}>
+                                  [방] {r.name} #{idx + 1}
+                                </option>
+                              ))
+                            )}
+                        </select>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={node.content}
+                        onChange={(e) => patchNode(node.id, { content: e.target.value })}
+                        placeholder="이미지 설명/용도 메모 (선택)..."
+                        className="w-full px-2 py-1 text-[11px] border border-[#d0d7de] rounded bg-white"
+                      />
+                    </div>
                   )}
 
                   {node.type === 'ai' && (
@@ -1441,7 +1632,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 </div>
 
                 {/* Input Port (Left) */}
-                {node.type !== 'text' && (
+                {node.type !== 'text' && node.type !== 'image' && (
                   <div
                     style={{ left: -9, top: 35 }}
                     title="입력 포트 (드래그하거나 선을 여기로 연결)"
@@ -1470,7 +1661,7 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 )}
 
                 {/* Output Port (Right) */}
-                {(node.type === 'text' || node.type === 'ai') && (
+                {(node.type === 'text' || node.type === 'image' || node.type === 'ai') && (
                   <div
                     style={{ right: -9, top: 35 }}
                     title="출력 포트 (드래그해 연결하거나 빈 공간에 놓아 새 노드 추가)"
@@ -1551,6 +1742,14 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => addNodeFromWireDrop('image')}
+                  className="w-full px-3 py-1.5 text-left hover:bg-cyan-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+                  참고 이미지 입력 노드
+                </button>
+                <button
+                  type="button"
                   onClick={() => addNodeFromWireDrop('ai')}
                   className="w-full px-3 py-1.5 text-left hover:bg-blue-50 flex items-center gap-2 cursor-pointer"
                 >
@@ -1587,6 +1786,20 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
                 >
                   <FileText className="w-3.5 h-3.5 text-slate-600" />
                   텍스트 노드
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addNode('image', undefined, undefined, {
+                      x: contextMenu.canvasX,
+                      y: contextMenu.canvasY,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-cyan-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <ImagePlus className="w-3.5 h-3.5 text-cyan-600" />
+                  참고 이미지 입력 노드
                 </button>
                 <button
                   type="button"
@@ -1745,18 +1958,11 @@ export const AiPipelineCanvas: React.FC<AiPipelineCanvasProps> = ({
         )}
       </div>
 
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-6"
-          onClick={() => setLightboxUrl(null)}
-        >
-          <img
-            src={lightboxUrl}
-            alt="확대 이미지"
-            className="max-w-full max-h-full rounded-lg bg-white p-2 shadow-2xl"
-          />
-        </div>
-      )}
+      <ImageLightboxModal
+        src={lightboxUrl}
+        alt="파이프라인 이미지"
+        onClose={() => setLightboxUrl(null)}
+      />
     </div>
   );
 };

@@ -16,6 +16,7 @@ import { uploadImageFile } from '../../lib/api';
 import type { BacklinkRef, DoorSide, EntityType, RoomDoor, RoomRecord, RoomSolution } from '../../types/workspace';
 import { QuickCreateModal } from '../db/QuickCreateModal';
 import { MentionEditor } from '../editor/MentionEditor';
+import { ImageLightboxModal } from '../common/ImageLightboxModal';
 import { BacklinksList } from '../inspector/BacklinksList';
 
 interface RoomDetailPanelProps {
@@ -556,18 +557,11 @@ export const RoomDetailPanel: React.FC<RoomDetailPanelProps> = ({
         />
       )}
 
-      {lightboxUrl && (
-        <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-6"
-          onClick={() => setLightboxUrl(null)}
-        >
-          <img
-            src={lightboxUrl}
-            alt="확대 이미지"
-            className="max-w-full max-h-full rounded-lg shadow-2xl"
-          />
-        </div>
-      )}
+      <ImageLightboxModal
+        src={lightboxUrl}
+        alt={room.name}
+        onClose={() => setLightboxUrl(null)}
+      />
     </div>
   );
 };

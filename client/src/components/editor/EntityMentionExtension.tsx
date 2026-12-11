@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   mergeAttributes,
   Node,
@@ -9,6 +9,7 @@ import {
 import { useWorkspace } from '../../context/WorkspaceContext';
 import type { EntityType } from '../../types/workspace';
 import { ENTITY_META, EntityIcon } from './MentionText';
+import { EntityHoverPreview } from './EntityHoverPreview';
 
 export interface EntityMentionOptions {
   onSelectEntity?: (type: EntityType, id: string) => void;
@@ -16,6 +17,7 @@ export interface EntityMentionOptions {
 
 const EntityMentionChipView: React.FC<NodeViewProps> = ({ node, extension }) => {
   const { getEntityName } = useWorkspace();
+  const [hoverRect, setHoverRect] = useState<DOMRect | null>(null);
   const entityType = (node.attrs.entityType || 'item') as EntityType;
   const entityId = String(node.attrs.entityId || '');
   const meta = ENTITY_META[entityType] || ENTITY_META.item;
@@ -27,17 +29,20 @@ const EntityMentionChipView: React.FC<NodeViewProps> = ({ node, extension }) => 
       <button
         type="button"
         contentEditable={false}
+        onMouseEnter={(e) => setHoverRect(e.currentTarget.getBoundingClientRect())}
+        onMouseLeave={() => setHoverRect(null)}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
+          setHoverRect(null);
           onSelectEntity?.(entityType, entityId);
         }}
         className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded text-[0.85em] font-medium border ${meta.bg} ${meta.text} ${meta.border} hover:brightness-95 cursor-pointer align-baseline select-none`}
-        title={`${meta.label}: ${name} (클릭하여 상세 보기)`}
       >
         <EntityIcon type={entityType} className="w-3 h-3 shrink-0" />
         <span>{name}</span>
       </button>
+      <EntityHoverPreview type={entityType} id={entityId} anchorRect={hoverRect} />
     </NodeViewWrapper>
   );
 };

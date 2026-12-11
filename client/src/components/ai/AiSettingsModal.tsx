@@ -358,20 +358,25 @@ export const AiSettingsModal: React.FC<{ onClose: () => void }> = ({ onClose }) 
                 <div className="text-[11px] text-red-600 whitespace-pre-wrap">{deviceSession.error}</div>
               )}
             </div>
-          ) : (
-            <div>
-              <label className="block font-semibold text-[#1f2328] mb-1">
-                OpenAI API Key {settings.hasApiKey && <span className="text-emerald-600">(저장됨)</span>}
-              </label>
-              <input
-                type="password"
-                value={apiKeyInput}
-                onChange={(e) => setApiKeyInput(e.target.value)}
-                placeholder={settings.hasApiKey ? '변경할 경우에만 새 키 입력' : 'sk-...'}
-                className="w-full px-3 py-1.5 border border-[#d0d7de] rounded-lg font-mono focus:outline-none focus:border-blue-500"
-              />
-            </div>
-          )}
+          ) : null}
+
+          {/* Always allow setting OpenAI API Key (used for gpt-image-1 image generation or API mode) */}
+          <div>
+            <label className="block font-semibold text-[#1f2328] mb-1">
+              OpenAI API Key{' '}
+              <span className="font-normal text-[#656d76]">
+                ({settings.authMode === 'codex' ? '고화질 PNG 이미지 생성 gpt-image-1용' : '텍스트 + 이미지 생성용'})
+              </span>{' '}
+              {settings.hasApiKey && <span className="text-emerald-600">(등록됨)</span>}
+            </label>
+            <input
+              type="password"
+              value={apiKeyInput}
+              onChange={(e) => setApiKeyInput(e.target.value)}
+              placeholder={settings.hasApiKey ? '변경할 경우에만 새 키 입력' : 'sk-... (미등록 시 SVG 도식으로 폴백)'}
+              className="w-full px-3 py-1.5 border border-[#d0d7de] rounded-lg font-mono focus:outline-none focus:border-blue-500"
+            />
+          </div>
 
           {/* Model & Reasoning Effort */}
           <div className="grid grid-cols-2 gap-3">

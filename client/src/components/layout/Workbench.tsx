@@ -6,6 +6,7 @@ import {
   DoorOpen,
   FileText,
   Map as MapIcon,
+  MessageSquare,
   Sparkles,
   Workflow,
   X,
@@ -83,6 +84,7 @@ function getTabIcon(kind: TabKind) {
   if (kind === 'db-rooms') return <DoorOpen className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'levelmap') return <MapIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'pipeline') return <Workflow className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
+  if (kind === 'aichat') return <MessageSquare className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
   if (kind === 'room-editor') return <DoorOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
   return <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />;
 }
@@ -111,6 +113,16 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
   const [draggingSplit, setDraggingSplit] = useState(false);
 
   const [rightPanelMode, setRightPanelMode] = useState<'none' | 'inspector' | 'ai-chat'>('inspector');
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('wishwalk_right_panel_width'));
+      if (Number.isFinite(saved) && saved >= 280 && saved <= 780) return saved;
+    } catch {
+      // ignore
+    }
+    return 380;
+  });
+  const [draggingRightPanel, setDraggingRightPanel] = useState(false);
   const [inspectorTarget, setInspectorTarget] = useState<InspectorTarget | null>(null);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showAiSettingsModal, setShowAiSettingsModal] = useState(false);
@@ -149,7 +161,13 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
 
   // Keep tab titles synced with renamed files or rooms
   const resolveTabTitle = (tab: WorkspaceTab): string => {
-    if ((tab.kind === 'idea' || tab.kind === 'levelmap' || tab.kind === 'pipeline') && tab.resourceId) {
+    if (
+      (tab.kind === 'idea' ||
+        tab.kind === 'levelmap' ||
+        tab.kind === 'pipeline' ||
+        tab.kind === 'aichat') &&
+      tab.resourceId
+    ) {
       return files.find((f) => f.id === tab.resourceId)?.name || tab.title;
     }
     if (tab.kind === 'room-editor' && tab.resourceId) {
@@ -401,6 +419,19 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
       );
     }
 
+    if (tab.kind === 'aichat' && tab.resourceId) {
+      return (
+        <AiChatPanel
+          key={tab.id}
+          chatFileId={tab.resourceId}
+          fullPage
+          pageContext={pageContext}
+          onOpenSettings={() => setShowAiSettingsModal(true)}
+          onSelectEntity={handleInspect}
+        />
+      );
+    }
+
     return null;
   };
 
@@ -512,16 +543,31 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
     <div
       className="h-screen flex flex-col bg-[#f8f9fa] text-[#1f2328] overflow-hidden"
       onMouseMove={(e) => {
+        if (draggingRightPanel) {
+          const newWidth = Math.max(280, Math.min(780, window.innerWidth - e.clientX));
+          setRightPanelWidth(newWidth);
+          return;
+        }
         if (!draggingSplit) return;
         const sidebarWidth = 240;
-        const rightWidth = rightPanelOpen ? 360 : 0;
+        const rightWidth = rightPanelOpen ? rightPanelWidth : 0;
         const avail = window.innerWidth - sidebarWidth - rightWidth;
         if (avail > 200) {
           const pct = ((e.clientX - sidebarWidth) / avail) * 100;
           setSplitRatio(Math.max(25, Math.min(75, pct)));
         }
       }}
-      onMouseUp={() => setDraggingSplit(false)}
+      onMouseUp={() => {
+        if (draggingRightPanel) {
+          try {
+            localStorage.setItem('wishwalk_right_panel_width', String(rightPanelWidth));
+          } catch {
+            // ignore
+          }
+          setDraggingRightPanel(false);
+        }
+        setDraggingSplit(false);
+      }}
     >
       <TopBar
         rightPanelMode={rightPanelMode}
@@ -559,9 +605,23 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
           )}
         </div>
 
+        {/* Right Panel Resize Handle */}
+        {rightPanelOpen && (
+          <div
+            onMouseDown={() => setDraggingRightPanel(true)}
+            className={`w-1.5 shrink-0 cursor-col-resize transition-colors ${
+              draggingRightPanel ? 'bg-blue-500' : 'bg-[#e5e7eb] hover:bg-blue-400'
+            }`}
+            title="드래그하여 우측 패널 너비 조절"
+          />
+        )}
+
         {/* Right Panel (Inspector or AI Chat) */}
         {rightPanelMode === 'inspector' && (
-          <div className="w-[340px] shrink-0 h-full overflow-hidden">
+          <div
+            style={{ width: rightPanelWidth }}
+            className="shrink-0 h-full overflow-hidden"
+          >
             <EntityInspector
               target={inspectorTarget}
               onClose={() => setRightPanelMode('none')}
@@ -573,12 +633,23 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
         )}
 
         {rightPanelMode === 'ai-chat' && (
-          <div className="w-[370px] shrink-0 h-full overflow-hidden">
+          <div
+            style={{ width: rightPanelWidth }}
+            className="shrink-0 h-full overflow-hidden"
+          >
             <AiChatPanel
               pageContext={pageContext}
               onClose={() => setRightPanelMode('none')}
               onOpenSettings={() => setShowAiSettingsModal(true)}
               onSelectEntity={handleInspect}
+              onOpenChatFile={(fileId, name) =>
+                openTabInPane({
+                  id: `aichat:${fileId}`,
+                  kind: 'aichat',
+                  title: name,
+                  resourceId: fileId,
+                })
+              }
             />
           </div>
         )}

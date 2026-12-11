@@ -9,6 +9,7 @@ import type {
   InspectorTarget,
 } from '../../types/workspace';
 import { MentionEditor } from '../editor/MentionEditor';
+import { ImageLightboxModal } from '../common/ImageLightboxModal';
 import { RoomDetailPanel } from '../room/RoomDetailPanel';
 import { BacklinksList } from './BacklinksList';
 
@@ -39,6 +40,8 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
     upsertAction,
   } = useWorkspace();
   const [uploading, setUploading] = useState(false);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxAlt, setLightboxAlt] = useState<string>('');
 
   if (!target) {
     return (
@@ -217,8 +220,17 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
             {(item.images || []).length > 0 && (
               <div className="grid grid-cols-2 gap-2">
                 {item.images.map((url, idx) => (
-                  <div key={idx} className="relative group rounded-lg overflow-hidden border border-[#d0d7de]">
-                    <img src={url} alt="" className="w-full h-24 object-cover" />
+                  <div key={idx} className="relative group rounded-lg overflow-hidden border border-[#d0d7de] bg-[#f6f8fa]">
+                    <img
+                      src={url}
+                      alt={item.name}
+                      onClick={() => {
+                        setLightboxAlt(item.name);
+                        setLightboxUrl(url);
+                      }}
+                      className="w-full h-28 object-cover cursor-zoom-in hover:brightness-95 transition"
+                      title="클릭하여 크게 보기 / 확대"
+                    />
                     <button
                       type="button"
                       onClick={() =>
@@ -362,6 +374,11 @@ export const EntityInspector: React.FC<EntityInspectorProps> = ({
         </button>
       </div>
       <div className="flex-1 overflow-y-auto p-3.5">{renderBody()}</div>
+      <ImageLightboxModal
+        src={lightboxUrl}
+        alt={lightboxAlt}
+        onClose={() => setLightboxUrl(null)}
+      />
     </div>
   );
 };

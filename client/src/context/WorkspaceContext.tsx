@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import * as Y from 'yjs';
 import type {
   ActionRecord,
+  AiChatFileRecord,
   AttributeRecord,
   AuthUser,
   EntityType,
@@ -40,6 +41,7 @@ interface WorkspaceContextValue extends WorkspaceSnapshot {
   updateIdeaDoc: (id: string, content: string) => void;
   updateLevelMap: (map: LevelMapRecord) => void;
   updatePipeline: (pipeline: PipelineRecord) => void;
+  updateAiChat: (chat: AiChatFileRecord) => void;
   getEntityName: (type: EntityType, id: string) => string;
   getBacklinks: (type: EntityType, id: string) => ReturnType<typeof computeBacklinks>;
   exportWorkspaceJson: () => string;
@@ -78,6 +80,7 @@ export const WorkspaceProvider: React.FC<{
     ideaDocs: {},
     levelMaps: {},
     pipelines: {},
+    aiChats: {},
   });
 
   useEffect(() => {
@@ -103,6 +106,7 @@ export const WorkspaceProvider: React.FC<{
         ideaDocs: mapToRecord(doc.getMap<IdeaDocRecord>('ideaDocs')),
         levelMaps: mapToRecord(doc.getMap<LevelMapRecord>('levelMaps')),
         pipelines: mapToRecord(doc.getMap<PipelineRecord>('pipelines')),
+        aiChats: mapToRecord(doc.getMap<AiChatFileRecord>('aiChats')),
       });
     };
 
@@ -288,6 +292,15 @@ export const WorkspaceProvider: React.FC<{
           edges: [],
         });
       }
+      if (file.type === 'aichat' && !doc.getMap('aiChats').has(file.id)) {
+        doc.getMap<AiChatFileRecord>('aiChats').set(file.id, {
+          id: file.id,
+          messages: [],
+          allowDbWrite: true,
+          allowWebSearch: false,
+          includePageContext: true,
+        });
+      }
     });
   }, []);
 
@@ -313,6 +326,7 @@ export const WorkspaceProvider: React.FC<{
         doc.getMap('ideaDocs').delete(delId);
         doc.getMap('levelMaps').delete(delId);
         doc.getMap('pipelines').delete(delId);
+        doc.getMap('aiChats').delete(delId);
       }
     });
   }, []);
@@ -338,6 +352,14 @@ export const WorkspaceProvider: React.FC<{
     if (!doc) return;
     doc.transact(() => {
       doc.getMap<PipelineRecord>('pipelines').set(pipeline.id, pipeline);
+    });
+  }, []);
+
+  const updateAiChat = useCallback((chat: AiChatFileRecord) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap<AiChatFileRecord>('aiChats').set(chat.id, chat);
     });
   }, []);
 
@@ -415,6 +437,14 @@ export const WorkspaceProvider: React.FC<{
           m.set(k, v);
         }
       }
+
+      if (parsed.aiChats && typeof parsed.aiChats === 'object') {
+        const m = doc.getMap<AiChatFileRecord>('aiChats');
+        Array.from(m.keys()).forEach((k) => m.delete(k));
+        for (const [k, v] of Object.entries(parsed.aiChats)) {
+          m.set(k, v);
+        }
+      }
     });
   }, []);
 
@@ -439,6 +469,7 @@ export const WorkspaceProvider: React.FC<{
       updateIdeaDoc,
       updateLevelMap,
       updatePipeline,
+      updateAiChat,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,
@@ -464,6 +495,7 @@ export const WorkspaceProvider: React.FC<{
       updateIdeaDoc,
       updateLevelMap,
       updatePipeline,
+      updateAiChat,
       getEntityName,
       getBacklinks,
       exportWorkspaceJson,

@@ -75,7 +75,7 @@ export interface RoomRecord {
   order: number;
 }
 
-export type FileNodeType = 'folder' | 'idea' | 'levelmap' | 'pipeline';
+export type FileNodeType = 'folder' | 'idea' | 'levelmap' | 'pipeline' | 'aichat';
 
 export interface FileNode {
   id: string;
@@ -106,14 +106,30 @@ export interface LevelMapEdge {
   targetDoorId: string;
 }
 
+export interface LevelMapAiNode {
+  id: string;
+  title: string;
+  x: number;
+  y: number;
+  width: number;
+  content: string;
+  allowDbWrite?: boolean;
+  allowWebSearch?: boolean;
+  cachedOutput?: string;
+  cachedImageUrl?: string;
+  cachedAt?: string;
+  lastToolLogs?: AiToolLog[];
+}
+
 export interface LevelMapRecord {
   id: string;
   nodes: LevelMapNode[];
   edges: LevelMapEdge[];
   annotations: AnnotationBox[];
+  aiNodes?: LevelMapAiNode[];
 }
 
-export type PipelineNodeType = 'text' | 'ai' | 'output-text' | 'output-image';
+export type PipelineNodeType = 'text' | 'image' | 'ai' | 'output-text' | 'output-image';
 
 export interface AiToolLog {
   tool: string;
@@ -131,6 +147,8 @@ export interface PipelineNode {
   width: number;
   // Text node or AI prompt
   content: string;
+  // Optional reference/input image URL for 'image' nodes
+  imageUrl?: string;
   // AI node options
   allowDbWrite?: boolean;
   allowWebSearch?: boolean;
@@ -195,9 +213,19 @@ export interface AiChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
+  senderName?: string;
+  senderColor?: string;
   toolLogs?: AiToolLog[];
   backupSnapshotId?: string | null;
   createdAt: string;
+}
+
+export interface AiChatFileRecord {
+  id: string;
+  messages: AiChatMessage[];
+  allowDbWrite?: boolean;
+  allowWebSearch?: boolean;
+  includePageContext?: boolean;
 }
 
 export interface AuthUser {
@@ -224,7 +252,8 @@ export type TabKind =
   | 'idea'
   | 'levelmap'
   | 'room-editor'
-  | 'pipeline';
+  | 'pipeline'
+  | 'aichat';
 
 export interface WorkspaceTab {
   id: string;

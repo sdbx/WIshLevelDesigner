@@ -71,16 +71,21 @@ function setSettingValue(key: string, value: string): void {
   ).run(key, value);
 }
 
+function getEffectiveOpenAiApiKey(): string {
+  const saved = getSettingValue('openai_api_key', '').trim();
+  if (saved) return saved;
+  return (process.env.OPENAI_API_KEY || '').trim();
+}
+
 export function getAiSettings(): AiSettings {
   const model = getSettingValue('model', 'gpt-6.2-sol');
   const effort = getSettingValue('reasoning_effort', 'medium') as ReasoningEffort;
   const authMode = getSettingValue('auth_mode', 'codex') as AiAuthMode;
-  const apiKey = getSettingValue('openai_api_key', '');
   return {
     model: model || 'gpt-6.2-sol',
     reasoningEffort: ['low', 'medium', 'high'].includes(effort) ? effort : 'medium',
     authMode: authMode === 'apikey' ? 'apikey' : 'codex',
-    hasApiKey: apiKey.trim().length > 0,
+    hasApiKey: getEffectiveOpenAiApiKey().length > 0,
   };
 }
 
@@ -501,6 +506,56 @@ function expandMentionsContext(texts: string[]): Record<string, unknown> {
   return refs;
 }
 
+async function generateOpenAiImage(
+  imagePrompt: string,
+  signal?: AbortSignal
+): Promise<string> {
+  const apiKey = getEffectiveOpenAiApiKey();
+  if (!apiKey) {
+    throw new Error('실제 PNG 이미지 생성(gpt-image-1)을 위해 [AI 설정]에서 OpenAI API Key를 등록해주세요.');
+  }
+
+  const res = await fetch('https://api.openai.com/v1/images/generations', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: 'gpt-image-1',
+      prompt: imagePrompt,
+      size: '1024x1024',
+      quality: 'medium',
+    }),
+    signal,
+  });
+
+  const data = (await res.json()) as {
+    data?: Array<{ b64_json?: string; url?: string }>;
+    error?: { message?: string };
+  };
+
+  if (!res.ok) {
+    throw new Error(data.error?.message || `이미지 생성 API 오류 (${res.status})`);
+  }
+
+  const first = data.data?.[0];
+  if (first?.b64_json) {
+    const filename = `ai-${uuidv4().slice(0, 10)}.png`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), Buffer.from(first.b64_json, 'base64'));
+    return `/uploads/${filename}`;
+  }
+  if (first?.url) {
+    const imgRes = await fetch(first.url, { signal });
+    const buf = Buffer.from(await imgRes.arrayBuffer());
+    const filename = `ai-${uuidv4().slice(0, 10)}.png`;
+    fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
+    return `/uploads/${filename}`;
+  }
+
+  throw new Error('이미지 생성 API가 이미지를 반환하지 않았습니다.');
+}
+
 function executeWorkspaceTool(
   toolName: string,
   args: Record<string, unknown>,
@@ -510,6 +565,7 @@ function executeWorkspaceTool(
     actorLabel: string;
     sourceTag: string;
     backupRef: { id: string | null };
+    signal?: AbortSignal;
   }
 ): Promise<{ ok: boolean; result: unknown; summary: string }> | { ok: boolean; result: unknown; summary: string } {
   const doc = getLiveDoc();
@@ -807,55 +863,108 @@ function executeWorkspaceTool(
   }
 
   if (toolName === 'create_image_asset') {
-    const rawSvg = String(args.svg || '');
-    if (!rawSvg.includes('<svg')) {
-      return { ok: false, summary: 'SVG 형식이 올바르지 않음', result: { error: 'svg field must contain <svg>...</svg>' } };
-    }
-    const svgClean = rawSvg.slice(rawSvg.indexOf('<svg'), rawSvg.lastIndexOf('</svg>') + 6);
-    const filename = `ai-${uuidv4().slice(0, 10)}.svg`;
-    fs.writeFileSync(path.join(UPLOADS_DIR, filename), svgClean, 'utf-8');
-    const url = `/uploads/${filename}`;
+    return (async () => {
+      const imagePrompt = String(args.prompt || args.title || '').trim();
+      const rawSvg = String(args.svg || '');
+      const hasApiKey = getEffectiveOpenAiApiKey().length > 0;
 
-    const attachTo = args.attachTo as { type?: string; id?: string } | undefined;
-    if (attachTo?.type && attachTo?.id) {
-      const targetType = attachTo.type;
-      const targetId = attachTo.id;
-      if (targetType === 'item') {
-        const itemsMap = doc.getMap('items');
-        const item = itemsMap.get(targetId) as Record<string, unknown> | undefined;
-        if (!item) {
-          return { ok: false, summary: `아이템 ${targetId} 없음 (이미지 ${url} 저장됨)`, result: { url, error: 'Item not found' } };
-        }
-        ensureBackup(`아이템 이미지 첨부 ${item.name || targetId}`);
-        const prevImages = Array.isArray(item.images) ? item.images : [];
-        doc.transact(() => itemsMap.set(targetId, { ...item, images: [...prevImages, url] }), 'ai-tool');
-        return { ok: true, summary: `이미지 생성 및 아이템(${item.name || targetId})에 등록: ${url}`, result: { url, attachedTo: attachTo } };
-      }
-      if (targetType === 'room') {
-        const roomsMap = doc.getMap('rooms');
-        const room = roomsMap.get(targetId) as Record<string, unknown> | undefined;
-        if (!room) {
-          return { ok: false, summary: `방 ${targetId} 없음 (이미지 ${url} 저장됨)`, result: { url, error: 'Room not found' } };
-        }
-        ensureBackup(`방 이미지 첨부 ${room.name || targetId}`);
-        const prevImages = Array.isArray(room.images) ? room.images : [];
-        doc.transact(() => roomsMap.set(targetId, { ...room, images: [...prevImages, url] }), 'ai-tool');
-        return { ok: true, summary: `이미지 생성 및 방(${room.name || targetId})에 등록: ${url}`, result: { url, attachedTo: attachTo } };
-      }
-      if (targetType === 'idea') {
-        const docsMap = doc.getMap('ideaDocs');
-        const idea = (docsMap.get(targetId) as { id: string; content: string } | undefined) || {
-          id: targetId,
-          content: '',
-        };
-        ensureBackup(`문서 이미지 첨부 ${targetId}`);
-        const nextContent = `${idea.content}\n<img src="${url}" />`;
-        doc.transact(() => docsMap.set(targetId, { id: targetId, content: nextContent }), 'ai-tool');
-        return { ok: true, summary: `이미지 생성 및 문서(${targetId})에 삽입: ${url}`, result: { url, attachedTo: attachTo } };
-      }
-    }
+      let url = '';
+      let modeLabel = '';
 
-    return { ok: true, summary: `이미지 생성됨: ${url}`, result: { url } };
+      if (hasApiKey && imagePrompt) {
+        try {
+          url = await generateOpenAiImage(imagePrompt, options.signal);
+          modeLabel = 'gpt-image-1 PNG';
+        } catch (err) {
+          if (!rawSvg.includes('<svg')) {
+            return {
+              ok: false,
+              summary: `이미지 생성 실패: ${err instanceof Error ? err.message : String(err)}`,
+              result: { error: err instanceof Error ? err.message : 'Image generation failed' },
+            };
+          }
+        }
+      }
+
+      if (!url) {
+        if (!rawSvg.includes('<svg')) {
+          return {
+            ok: false,
+            summary: '이미지 생성 실패 (API 키 미등록 — SVG 폴백도 없음)',
+            result: {
+              error:
+                '실제 이미지(gpt-image-1)를 생성하려면 [AI 설정]에 OpenAI API Key를 등록하거나, svg 필드를 전달하세요.',
+            },
+          };
+        }
+        const svgClean = rawSvg.slice(rawSvg.indexOf('<svg'), rawSvg.lastIndexOf('</svg>') + 6);
+        const filename = `ai-${uuidv4().slice(0, 10)}.svg`;
+        fs.writeFileSync(path.join(UPLOADS_DIR, filename), svgClean, 'utf-8');
+        url = `/uploads/${filename}`;
+        modeLabel = 'SVG 폴백 (고화질 PNG는 AI 설정에 API Key 등록 필요)';
+      }
+
+      const attachTo = args.attachTo as { type?: string; id?: string } | undefined;
+      if (attachTo?.type && attachTo?.id) {
+        const targetType = attachTo.type;
+        const targetId = attachTo.id;
+        if (targetType === 'item') {
+          const itemsMap = doc.getMap('items');
+          const item = itemsMap.get(targetId) as Record<string, unknown> | undefined;
+          if (!item) {
+            return {
+              ok: false,
+              summary: `아이템 ${targetId} 없음 (이미지 ${url} 저장됨)`,
+              result: { url, error: 'Item not found' },
+            };
+          }
+          ensureBackup(`아이템 이미지 첨부 ${item.name || targetId}`);
+          const prevImages = Array.isArray(item.images) ? item.images : [];
+          doc.transact(() => itemsMap.set(targetId, { ...item, images: [...prevImages, url] }), 'ai-tool');
+          return {
+            ok: true,
+            summary: `이미지(${modeLabel}) 생성 및 아이템(${item.name || targetId}) 등록: ${url}`,
+            result: { url, mode: modeLabel, attachedTo: attachTo },
+          };
+        }
+        if (targetType === 'room') {
+          const roomsMap = doc.getMap('rooms');
+          const room = roomsMap.get(targetId) as Record<string, unknown> | undefined;
+          if (!room) {
+            return {
+              ok: false,
+              summary: `방 ${targetId} 없음 (이미지 ${url} 저장됨)`,
+              result: { url, error: 'Room not found' },
+            };
+          }
+          ensureBackup(`방 이미지 첨부 ${room.name || targetId}`);
+          const prevImages = Array.isArray(room.images) ? room.images : [];
+          doc.transact(() => roomsMap.set(targetId, { ...room, images: [...prevImages, url] }), 'ai-tool');
+          return {
+            ok: true,
+            summary: `이미지(${modeLabel}) 생성 및 방(${room.name || targetId}) 등록: ${url}`,
+            result: { url, mode: modeLabel, attachedTo: attachTo },
+          };
+        }
+        if (targetType === 'idea') {
+          const docsMap = doc.getMap('ideaDocs');
+          const idea = (docsMap.get(targetId) as { id: string; content: string } | undefined) || {
+            id: targetId,
+            content: '',
+          };
+          ensureBackup(`문서 이미지 첨부 ${targetId}`);
+          const nextContent = `${idea.content}\n<img src="${url}" />`;
+          doc.transact(() => docsMap.set(targetId, { id: targetId, content: nextContent }), 'ai-tool');
+          return {
+            ok: true,
+            summary: `이미지(${modeLabel}) 생성 및 문서(${targetId}) 삽입: ${url}`,
+            result: { url, mode: modeLabel, attachedTo: attachTo },
+          };
+        }
+      }
+
+      return { ok: true, summary: `이미지(${modeLabel}) 생성됨: ${url}`, result: { url, mode: modeLabel } };
+    })();
   }
 
   if (toolName === 'create_folder') {
@@ -968,6 +1077,7 @@ function tryExtractJsonEnvelope(rawText: string): {
   type?: string;
   calls?: Array<{ name: string; args?: Record<string, unknown> }>;
   answer?: string;
+  imagePrompt?: string;
   svg?: string;
 } | null {
   const trimmed = rawText.trim();
@@ -1088,6 +1198,7 @@ export async function runAiAgent(params: {
     ...(params.chatHistory || []).map((m) => m.content),
   ]);
 
+  const hasApiKey = getEffectiveOpenAiApiKey().length > 0;
   const systemGuide = [
     '당신은 협업 기획 워크스페이스 WishWalk의 AI 어시스턴트입니다.',
     '이 워크스페이스에는 아이디어 문서, DB(아이템·속성·행위·방), 레벨디자인 맵이 있습니다.',
@@ -1115,7 +1226,9 @@ export async function runAiAgent(params: {
           '- delete_action({ id })',
           '- upsert_room({ id?, name, description?, itemIds?, solutions?, doors?, annotations?, images? }): 방 생성/수정',
           '- delete_room({ id })',
-          '- create_image_asset({ title?, svg, attachTo?: { type: "item"|"room"|"idea", id: "..." } }): 고품질 SVG 일러스트/다이어그램을 생성해 이미지 파일로 저장하고, attachTo를 지정하면 해당 아이템/방/문서에 즉시 등록합니다. 예시 사진이나 일러스트를 만들어 등록해달라는 요청에 반드시 이 툴을 사용하세요.',
+          hasApiKey
+            ? '- create_image_asset({ prompt, title?, attachTo?: { type: "item"|"room"|"idea", id: "..." } }): gpt-image-1 API로 고화질 PNG 이미지를 생성해 저장하고, attachTo를 지정하면 해당 아이템/방/문서에 즉시 등록합니다. prompt에는 영어로 묘사를 자세히 적으세요.'
+            : '- create_image_asset({ prompt?, title?, svg, attachTo?: { type: "item"|"room"|"idea", id: "..." } }): 현재 OpenAI API Key가 미등록 상태이므로 깔끔한 SVG 일러스트로 저장합니다. attachTo를 지정하면 해당 아이템/방/문서에 즉시 등록합니다.',
           '- create_folder({ name, parentId? }): 탐색기 폴더 생성',
           '- create_level_map({ name, parentId?, nodes?, edges?, annotations? }): 새 레벨디자인 맵 생성',
           '- create_idea_doc({ name, content, parentId? }): 새 아이디어 문서 생성 (마크다운 문법 #, ##, **, 표 | col |, 목록, [[type:id]] 멘션 지원)',
@@ -1130,7 +1243,9 @@ export async function runAiAgent(params: {
     '{"type":"tool_calls","calls":[{"name":"툴이름","args":{...}}]}',
     '2) 최종 답변을 반환할 때:',
     params.outputMode === 'image'
-      ? '{"type":"final","answer":"이미지 설명","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"800\\" height=\\"520\\" viewBox=\\"0 0 800 520\\">...</svg>"} (시각적 다이어그램/레벨 구조도/콘셉트 일러스트를 깔끔한 SVG로 작성하세요)'
+      ? hasApiKey
+        ? '{"type":"final","answer":"이미지 설명","imagePrompt":"detailed English prompt describing the artwork, composition, lighting, style for gpt-image-1"}'
+        : '{"type":"final","answer":"이미지 설명","svg":"<svg xmlns=\\"http://www.w3.org/2000/svg\\" width=\\"800\\" height=\\"520\\" viewBox=\\"0 0 800 520\\">...</svg>"}'
       : '{"type":"final","answer":"최종 답변 내용 (필요 시 마크다운 및 [[item:id]] 등 멘션 토큰 사용)"}',
   ].join('\n');
 
@@ -1187,6 +1302,7 @@ export async function runAiAgent(params: {
           actorLabel: params.actorLabel,
           sourceTag: params.sourceTag,
           backupRef,
+          signal: params.signal,
         });
         toolLogs.push({
           tool: call.name,
@@ -1204,15 +1320,22 @@ export async function runAiAgent(params: {
     let imageUrl: string | undefined;
 
     if (params.outputMode === 'image') {
-      const svgContent =
-        envelope?.svg ||
-        (rawResponse.includes('<svg')
-          ? rawResponse.slice(rawResponse.indexOf('<svg'), rawResponse.lastIndexOf('</svg>') + 6)
-          : '');
-      if (svgContent && svgContent.includes('<svg')) {
-        const filename = `ai-${uuidv4().slice(0, 10)}.svg`;
-        fs.writeFileSync(path.join(UPLOADS_DIR, filename), svgContent, 'utf-8');
-        imageUrl = `/uploads/${filename}`;
+      if (hasApiKey && (envelope?.imagePrompt || finalText)) {
+        imageUrl = await generateOpenAiImage(
+          envelope?.imagePrompt || finalText,
+          params.signal
+        );
+      } else {
+        const svgContent =
+          envelope?.svg ||
+          (rawResponse.includes('<svg')
+            ? rawResponse.slice(rawResponse.indexOf('<svg'), rawResponse.lastIndexOf('</svg>') + 6)
+            : '');
+        if (svgContent && svgContent.includes('<svg')) {
+          const filename = `ai-${uuidv4().slice(0, 10)}.svg`;
+          fs.writeFileSync(path.join(UPLOADS_DIR, filename), svgContent, 'utf-8');
+          imageUrl = `/uploads/${filename}`;
+        }
       }
     }
 

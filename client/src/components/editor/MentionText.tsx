@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Box, DoorOpen, Sparkles, Zap } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import type { EntityType } from '../../types/workspace';
+import { EntityHoverPreview } from './EntityHoverPreview';
 
 export const ENTITY_META: Record<
   EntityType,
@@ -55,6 +56,11 @@ export const MentionText: React.FC<MentionTextProps> = ({
   onSelectEntity,
 }) => {
   const { getEntityName } = useWorkspace();
+  const [hoverInfo, setHoverInfo] = useState<{
+    type: EntityType;
+    id: string;
+    rect: DOMRect;
+  } | null>(null);
 
   if (!text) {
     return <span className={`text-[#8c959f] ${className}`}>—</span>;
@@ -78,18 +84,33 @@ export const MentionText: React.FC<MentionTextProps> = ({
           <button
             key={`${idx}-${id}`}
             type="button"
+            onMouseEnter={(e) =>
+              setHoverInfo({
+                type,
+                id,
+                rect: e.currentTarget.getBoundingClientRect(),
+              })
+            }
+            onMouseLeave={() => setHoverInfo(null)}
             onClick={(e) => {
               e.stopPropagation();
+              setHoverInfo(null);
               onSelectEntity?.(type, id);
             }}
             className={`inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded text-[11px] font-medium border ${meta.bg} ${meta.text} ${meta.border} hover:brightness-95 cursor-pointer align-baseline`}
-            title={`${meta.label}: ${name}`}
           >
             <EntityIcon type={type} className="w-2.5 h-2.5 shrink-0" />
             <span>{name}</span>
           </button>
         );
       })}
+      {hoverInfo && (
+        <EntityHoverPreview
+          type={hoverInfo.type}
+          id={hoverInfo.id}
+          anchorRect={hoverInfo.rect}
+        />
+      )}
     </span>
   );
 };

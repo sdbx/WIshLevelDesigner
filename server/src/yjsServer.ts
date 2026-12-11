@@ -21,6 +21,7 @@ const TOP_LEVEL_MAPS = [
   'ideaDocs',
   'levelMaps',
   'pipelines',
+  'aiChats',
 ] as const;
 
 interface WorkspaceSocket extends WebSocket {
@@ -39,6 +40,7 @@ function seedInitialWorkspace(doc: Y.Doc): void {
   const ideaDocs = doc.getMap('ideaDocs');
   const levelMaps = doc.getMap('levelMaps');
   doc.getMap('pipelines');
+  doc.getMap('aiChats');
 
   doc.transact(() => {
     const attrKeyId = 'attr-key';

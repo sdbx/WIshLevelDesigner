@@ -1,5 +1,6 @@
 import type {
   ActionRecord,
+  AiChatFileRecord,
   AttributeRecord,
   BacklinkRef,
   EntityType,
@@ -20,6 +21,7 @@ export interface WorkspaceSnapshot {
   ideaDocs: Record<string, IdeaDocRecord>;
   levelMaps: Record<string, LevelMapRecord>;
   pipelines: Record<string, PipelineRecord>;
+  aiChats: Record<string, AiChatFileRecord>;
 }
 
 const MENTION_REGEX = /\[\[(item|attr|action|room):([^\]]+)\]\]/g;

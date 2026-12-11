@@ -1,34 +1,45 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  Bot,
   Box,
+  Database,
   DoorOpen,
+  Globe,
   Grid3X3,
   ImagePlus,
   LayoutGrid,
   Lightbulb,
+  Loader2,
   Magnet,
   Maximize2,
+  Play,
   Plus,
   RotateCcw,
   Scan,
+  Square,
   StickyNote,
   Trash2,
+  Wrench,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { uploadImageFile } from '../../lib/api';
+import { runAiPipelineNodeApi, uploadImageFile } from '../../lib/api';
 import type {
   AnnotationBox,
   EntityType,
+  LevelMapAiNode,
   LevelMapNode,
   LevelMapRecord,
   RoomDoor,
   RoomRecord,
 } from '../../types/workspace';
+import { MentionEditor } from '../editor/MentionEditor';
 import { MentionText } from '../editor/MentionText';
+import { ImageLightboxModal } from '../common/ImageLightboxModal';
 
 const CARD_SIZE = 240;
 const GRID_STEP = 24;
@@ -42,6 +53,7 @@ interface LevelDesignCanvasProps {
 type ContextMenuTarget =
   | { kind: 'canvas'; canvasX: number; canvasY: number; screenX: number; screenY: number }
   | { kind: 'node'; nodeId: string; roomId: string; screenX: number; screenY: number }
+  | { kind: 'ai-node'; aiNodeId: string; screenX: number; screenY: number }
   | { kind: 'edge'; edgeId: string; screenX: number; screenY: number }
   | { kind: 'ann'; annId: string; annType: 'text' | 'image'; screenX: number; screenY: number };
 
@@ -103,6 +115,14 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [selectedAnnId, setSelectedAnnId] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ContextMenuTarget | null>(null);
+  const [runningAiNodeIds, setRunningAiNodeIds] = useState<Record<string, boolean>>({});
+  const [aiErrorMsg, setAiErrorMsg] = useState<string | null>(null);
+  const [editingAiTitleId, setEditingAiTitleId] = useState<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const mapRef = useRef(map);
+  mapRef.current = map;
 
   const [dragState, setDragState] = useState<
     | {
@@ -115,6 +135,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
         rightTarget?: ContextMenuTarget;
       }
     | { kind: 'node'; nodeId: string; startX: number; startY: number; origX: number; origY: number }
+    | { kind: 'ai-node'; aiNodeId: string; startX: number; startY: number; origX: number; origY: number }
     | { kind: 'ann'; annId: string; startX: number; startY: number; origX: number; origY: number }
     | {
         kind: 'ann-resize';
@@ -150,6 +171,9 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     if (!el) return;
 
     const handleWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement).closest('.mention-editor-content, textarea, select, .ai-node-scroll')) {
+        return;
+      }
       e.preventDefault();
       const rect = el.getBoundingClientRect();
       const mouseX = e.clientX - rect.left;
@@ -193,6 +217,9 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     }
     for (const a of map.annotations || []) {
       boxes.push({ x1: a.x, y1: a.y, x2: a.x + a.width, y2: a.y + a.height });
+    }
+    for (const ai of map.aiNodes || []) {
+      boxes.push({ x1: ai.x, y1: ai.y, x2: ai.x + (ai.width || 320), y2: ai.y + 240 });
     }
 
     if (boxes.length === 0) {
@@ -331,6 +358,134 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     });
   };
 
+  const handleAddAiNodeAt = (canvasX?: number, canvasY?: number) => {
+    const cur = mapRef.current;
+    const rect = containerRef.current?.getBoundingClientRect();
+    const cx =
+      canvasX !== undefined ? canvasX : rect ? (rect.width / 2 - pan.x) / zoom - 160 : 144;
+    const cy =
+      canvasY !== undefined ? canvasY : rect ? (rect.height / 2 - pan.y) / zoom - 110 : 144;
+    const aiNode: LevelMapAiNode = {
+      id: `mapai-${uuidv4().slice(0, 8)}`,
+      title: `맵 AI 어시스턴트 ${(cur.aiNodes?.length || 0) + 1}`,
+      x: snap(cx),
+      y: snap(cy),
+      width: 324,
+      content: '',
+      allowDbWrite: true,
+      allowWebSearch: false,
+    };
+    updateLevelMap({
+      ...cur,
+      aiNodes: [...(cur.aiNodes || []), aiNode],
+    });
+  };
+
+  const updateAiNode = (aiNodeId: string, patch: Partial<LevelMapAiNode>) => {
+    const cur = mapRef.current;
+    updateLevelMap({
+      ...cur,
+      aiNodes: (cur.aiNodes || []).map((n) => (n.id === aiNodeId ? { ...n, ...patch } : n)),
+    });
+  };
+
+  const removeAiNode = (aiNodeId: string) => {
+    const cur = mapRef.current;
+    updateLevelMap({
+      ...cur,
+      aiNodes: (cur.aiNodes || []).filter((n) => n.id !== aiNodeId),
+    });
+  };
+
+  const stopAiNodeExecution = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunningAiNodeIds({});
+    setAiErrorMsg('사용자에 의해 AI 실행이 중단되었습니다.');
+  };
+
+  const runAiNode = async (aiNodeId: string) => {
+    const cur = mapRef.current;
+    const node = (cur.aiNodes || []).find((n) => n.id === aiNodeId);
+    if (!node) return;
+    if (!node.content.trim()) {
+      setAiErrorMsg('AI 노드에 프롬프트를 입력해주세요.');
+      return;
+    }
+
+    setAiErrorMsg(null);
+    const ac = new AbortController();
+    abortRef.current = ac;
+    setRunningAiNodeIds((prev) => ({ ...prev, [aiNodeId]: true }));
+
+    try {
+      const levelContext = {
+        kind: 'levelmap',
+        mapId,
+        nodes: cur.nodes.map((n) => {
+          const r = roomMap.get(n.roomId);
+          return {
+            nodeId: n.id,
+            roomId: n.roomId,
+            roomName: r?.name || n.roomId,
+            x: n.x,
+            y: n.y,
+            itemCount: r?.itemIds.length || 0,
+            doorCount: r?.doors.length || 0,
+          };
+        }),
+        edges: cur.edges.map((ed) => {
+          const srcNode = cur.nodes.find((n) => n.id === ed.sourceNodeId);
+          const dstNode = cur.nodes.find((n) => n.id === ed.targetNodeId);
+          const srcRoom = srcNode ? roomMap.get(srcNode.roomId) : undefined;
+          const dstRoom = dstNode ? roomMap.get(dstNode.roomId) : undefined;
+          return {
+            fromRoom: srcRoom?.name || ed.sourceNodeId,
+            fromDoor: srcRoom?.doors.find((d) => d.id === ed.sourceDoorId)?.label || ed.sourceDoorId,
+            toRoom: dstRoom?.name || ed.targetNodeId,
+            toDoor: dstRoom?.doors.find((d) => d.id === ed.targetDoorId)?.label || ed.targetDoorId,
+          };
+        }),
+      };
+
+      const res = await runAiPipelineNodeApi(
+        {
+          prompt: node.content,
+          upstreamInputs: [
+            {
+              label: '현재 레벨디자인 맵 배치/연결 구조',
+              content: JSON.stringify(levelContext, null, 2),
+            },
+          ],
+          pageContext: levelContext,
+          allowDbWrite: Boolean(node.allowDbWrite),
+          allowWebSearch: Boolean(node.allowWebSearch),
+          outputMode: 'text',
+        },
+        ac.signal
+      );
+
+      updateAiNode(aiNodeId, {
+        cachedOutput: res.text,
+        cachedImageUrl: res.imageUrl,
+        cachedAt: new Date().toISOString(),
+        lastToolLogs: res.toolLogs,
+      });
+    } catch (err) {
+      const isAborted = err instanceof DOMException && err.name === 'AbortError';
+      setAiErrorMsg(
+        isAborted
+          ? '사용자에 의해 AI 실행이 중단되었습니다.'
+          : err instanceof Error
+            ? err.message
+            : '레벨맵 AI 실행 중 오류가 발생했습니다.'
+      );
+    } finally {
+      abortRef.current = null;
+      setRunningAiNodeIds((prev) => ({ ...prev, [aiNodeId]: false }));
+    }
+  };
+
   const startRightPan = (e: React.PointerEvent, rightTarget: ContextMenuTarget) => {
     e.preventDefault();
     e.stopPropagation();
@@ -366,6 +521,13 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             ? { ...n, x: snap(dragState.origX + dx), y: snap(dragState.origY + dy) }
             : n
         ),
+      });
+    } else if (dragState.kind === 'ai-node') {
+      const dx = (e.clientX - dragState.startX) / zoom;
+      const dy = (e.clientY - dragState.startY) / zoom;
+      updateAiNode(dragState.aiNodeId, {
+        x: snap(dragState.origX + dx),
+        y: snap(dragState.origY + dy),
       });
     } else if (dragState.kind === 'ann') {
       const dx = (e.clientX - dragState.startX) / zoom;
@@ -501,6 +663,16 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             텍스트 메모
           </button>
 
+          <button
+            type="button"
+            onClick={() => handleAddAiNodeAt()}
+            className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+            title="레벨디자인 캔버스에 AI 노드 배치"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            + AI 노드
+          </button>
+
           <label className="px-2.5 py-1.5 bg-[#f6f8fa] hover:bg-[#eaeef2] text-[#1f2328] border border-[#d0d7de] text-xs font-medium rounded-lg flex items-center gap-1 cursor-pointer">
             <ImagePlus className="w-3.5 h-3.5" />
             이미지 추가
@@ -616,6 +788,22 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
           </button>
         </div>
       </div>
+
+      {aiErrorMsg && (
+        <div className="px-4 py-1.5 bg-amber-50 border-b border-amber-200 text-xs text-amber-900 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5">
+            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span>{aiErrorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setAiErrorMsg(null)}
+            className="text-amber-700 hover:text-amber-950 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Infinite Grid Canvas */}
       <div
@@ -819,16 +1007,33 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
               >
                 <div className="h-5 px-2 bg-black/5 flex items-center justify-between text-[10px] text-[#57606a] cursor-move shrink-0">
                   <span>{ann.type === 'text' ? '메모' : '이미지'}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeAnnotation(ann.id);
-                    }}
-                    className="hover:text-red-600 cursor-pointer"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
+                  <div className="flex items-center gap-1">
+                    {ann.type === 'image' && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setLightboxUrl(ann.content);
+                        }}
+                        className="hover:text-blue-600 cursor-pointer"
+                        title="이미지 크게 보기"
+                      >
+                        <Maximize2 className="w-3 h-3" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeAnnotation(ann.id);
+                      }}
+                      className="hover:text-red-600 cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
                 </div>
                 {ann.type === 'text' ? (
                   <textarea
@@ -1093,6 +1298,218 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             );
           })}
 
+          {/* Level Map AI Nodes */}
+          {(map.aiNodes || []).map((aiNode) => {
+            const isRunning = Boolean(runningAiNodeIds[aiNode.id]);
+            return (
+              <div
+                key={aiNode.id}
+                style={{ left: aiNode.x, top: aiNode.y, width: aiNode.width || 324 }}
+                onPointerDown={(e) => {
+                  if (e.button === 2) {
+                    const rect = containerRef.current?.getBoundingClientRect();
+                    startRightPan(e, {
+                      kind: 'ai-node',
+                      aiNodeId: aiNode.id,
+                      screenX: rect ? e.clientX - rect.left : 0,
+                      screenY: rect ? e.clientY - rect.top : 0,
+                    });
+                    return;
+                  }
+                  if (
+                    (e.target as HTMLElement).closest(
+                      'input, textarea, select, button, .mention-editor-content'
+                    )
+                  ) {
+                    return;
+                  }
+                  e.stopPropagation();
+                  setDragState({
+                    kind: 'ai-node',
+                    aiNodeId: aiNode.id,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origX: aiNode.x,
+                    origY: aiNode.y,
+                  });
+                }}
+                className={`absolute bg-white rounded-xl border-2 shadow-md flex flex-col ${
+                  isRunning ? 'border-blue-500 ring-4 ring-blue-500/20' : 'border-indigo-200'
+                }`}
+              >
+                {/* Header */}
+                <div
+                  onPointerDown={(e) => {
+                    if (e.button !== 0 || (e.target as HTMLElement).closest('input, button')) return;
+                    e.stopPropagation();
+                    setDragState({
+                      kind: 'ai-node',
+                      aiNodeId: aiNode.id,
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: aiNode.x,
+                      origY: aiNode.y,
+                    });
+                  }}
+                  className="px-3 py-1.5 bg-indigo-50 border-b border-indigo-200 rounded-t-[10px] flex items-center justify-between gap-1.5 cursor-move select-none text-indigo-950"
+                >
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <Bot className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    {editingAiTitleId === aiNode.id ? (
+                      <input
+                        type="text"
+                        autoFocus
+                        value={aiNode.title}
+                        onChange={(e) => updateAiNode(aiNode.id, { title: e.target.value })}
+                        onBlur={() => setEditingAiTitleId(null)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === 'Escape') setEditingAiTitleId(null);
+                        }}
+                        className="font-bold text-xs bg-white border border-indigo-400 rounded px-1.5 py-0.5 min-w-0 flex-1 focus:outline-none"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          setEditingAiTitleId(aiNode.id);
+                        }}
+                        title="더블클릭하여 제목 수정"
+                        className="font-bold text-xs truncate flex-1"
+                      >
+                        {aiNode.title}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      removeAiNode(aiNode.id);
+                    }}
+                    className="p-0.5 rounded hover:bg-indigo-100 text-[#656d76] hover:text-red-600 cursor-pointer"
+                    title="AI 노드 삭제"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Body */}
+                <div className="p-2.5 space-y-2 text-xs select-text">
+                  <MentionEditor
+                    value={aiNode.content}
+                    onChange={(content) => updateAiNode(aiNode.id, { content })}
+                    minHeight="76px"
+                    compact
+                    placeholder="맵 구조/방/아이템을 AI로 생성·분석·수정 (/ 멘션 가능)..."
+                    onSelectEntity={onInspect}
+                  />
+
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateAiNode(aiNode.id, { allowDbWrite: !aiNode.allowDbWrite })
+                      }
+                      className={`px-2 py-0.5 rounded-full border flex items-center gap-1 cursor-pointer ${
+                        aiNode.allowDbWrite
+                          ? 'bg-emerald-50 border-emerald-300 text-emerald-700 font-medium'
+                          : 'bg-white border-[#d0d7de] text-[#656d76]'
+                      }`}
+                    >
+                      <Database className="w-3 h-3" />
+                      DB 수정 {aiNode.allowDbWrite ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateAiNode(aiNode.id, { allowWebSearch: !aiNode.allowWebSearch })
+                      }
+                      className={`px-2 py-0.5 rounded-full border flex items-center gap-1 cursor-pointer ${
+                        aiNode.allowWebSearch
+                          ? 'bg-amber-50 border-amber-300 text-amber-800 font-medium'
+                          : 'bg-white border-[#d0d7de] text-[#656d76]'
+                      }`}
+                    >
+                      <Globe className="w-3 h-3" />
+                      외부 검색 {aiNode.allowWebSearch ? 'ON' : 'OFF'}
+                    </button>
+                  </div>
+
+                  {isRunning ? (
+                    <button
+                      type="button"
+                      onClick={stopAiNodeExecution}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                      실행 중... 클릭해 중단
+                      <Square className="w-2.5 h-2.5 fill-current" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={Object.values(runningAiNodeIds).some(Boolean)}
+                      onClick={() => void runAiNode(aiNode.id)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-[11px] font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Play className="w-3 h-3" />
+                      맵 컨텍스트로 AI 실행
+                    </button>
+                  )}
+
+                  {aiNode.cachedOutput && (
+                    <div className="p-2 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] space-y-1">
+                      <div className="flex items-center justify-between text-[10px] text-[#656d76]">
+                        <span className="font-semibold text-emerald-700">
+                          결과 ({aiNode.cachedAt ? new Date(aiNode.cachedAt).toLocaleTimeString() : ''})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateAiNode(aiNode.id, {
+                              cachedOutput: undefined,
+                              cachedImageUrl: undefined,
+                              cachedAt: undefined,
+                              lastToolLogs: undefined,
+                            })
+                          }
+                          className="hover:text-red-600 cursor-pointer"
+                        >
+                          지우기
+                        </button>
+                      </div>
+                      <div className="ai-node-scroll max-h-36 overflow-y-auto text-[11px] text-[#1f2328] whitespace-pre-wrap select-text">
+                        {aiNode.cachedOutput}
+                      </div>
+                      {aiNode.cachedImageUrl && (
+                        <img
+                          src={aiNode.cachedImageUrl}
+                          alt={aiNode.title}
+                          onClick={() => setLightboxUrl(aiNode.cachedImageUrl!)}
+                          className="max-h-32 w-full object-contain rounded border border-[#e5e7eb] bg-white cursor-zoom-in"
+                        />
+                      )}
+                      {aiNode.lastToolLogs && aiNode.lastToolLogs.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {aiNode.lastToolLogs.map((tl, idx) => (
+                            <span
+                              key={idx}
+                              className="px-1.5 py-0.5 rounded bg-white border border-[#e5e7eb] text-[9px] text-[#57606a] inline-flex items-center gap-0.5"
+                            >
+                              <Wrench className="w-2.5 h-2.5 text-blue-600" />
+                              {tl.summary}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+
           {/* Collaborator Live Cursors */}
           {remoteCursors.map((peer) => (
             <div
@@ -1143,6 +1560,17 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
                 >
                   <StickyNote className="w-3.5 h-3.5 text-amber-600" />
                   여기에 텍스트 메모
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddAiNodeAt(contextMenu.canvasX, contextMenu.canvasY);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 flex items-center gap-2 cursor-pointer"
+                >
+                  <Bot className="w-3.5 h-3.5 text-indigo-600" />
+                  여기에 AI 노드 추가
                 </button>
                 <div className="my-1 border-t border-[#e5e7eb]" />
                 <button
@@ -1227,6 +1655,51 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
               </button>
             )}
 
+            {contextMenu.kind === 'ai-node' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nid = contextMenu.aiNodeId;
+                    setContextMenu(null);
+                    void runAiNode(nid);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-indigo-50 text-indigo-700 flex items-center gap-2 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  AI 노드 실행
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateAiNode(contextMenu.aiNodeId, {
+                      cachedOutput: undefined,
+                      cachedImageUrl: undefined,
+                      cachedAt: undefined,
+                      lastToolLogs: undefined,
+                    });
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-[#f6f8fa] flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-[#57606a]" />
+                  결과 비우기
+                </button>
+                <div className="my-1 border-t border-[#e5e7eb]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    removeAiNode(contextMenu.aiNodeId);
+                    setContextMenu(null);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-red-50 text-red-600 flex items-center gap-2 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  AI 노드 삭제
+                </button>
+              </>
+            )}
+
             {contextMenu.kind === 'ann' && (
               <>
                 {contextMenu.annType === 'text' && (
@@ -1262,6 +1735,12 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
           </div>
         )}
       </div>
+
+      <ImageLightboxModal
+        src={lightboxUrl}
+        alt="레벨 디자인 이미지"
+        onClose={() => setLightboxUrl(null)}
+      />
     </div>
   );
 };
