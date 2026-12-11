@@ -270,7 +270,16 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     files,
     peers,
     user,
-    updateLevelMap,
+    upsertMapNode,
+    deleteMapNode,
+    upsertMapEdge,
+    deleteMapEdge,
+    upsertMapAnnotation,
+    deleteMapAnnotation,
+    upsertMapPipeNode,
+    deleteMapPipeNode,
+    upsertMapPipeEdge,
+    deleteMapPipeEdge,
     createRoom,
     upsertRoom,
     upsertFile,
@@ -350,6 +359,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   const [dbPickVal, setDbPickVal] = useState('');
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const edgeLabelInputRef = useRef<HTMLInputElement | null>(null);
+  const lastCursorSentRef = useRef(0);
   const [draggingDoor, setDraggingDoor] = useState<{
     roomId: string;
     nodeId: string;
@@ -436,18 +446,6 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   const snap = useCallback(
     (val: number) => (snapEnabled ? Math.round(val / GRID_STEP) * GRID_STEP : Math.round(val)),
     [snapEnabled]
-  );
-
-  const updatePipelineData = useCallback(
-    (nextNodes: PipelineNode[], nextEdges: PipelineEdge[]) => {
-      updateLevelMap({
-        ...mapRef.current,
-        pipelineNodes: nextNodes,
-        pipelineEdges: nextEdges,
-        aiNodes: undefined,
-      });
-    },
-    [updateLevelMap]
   );
 
   // Native non-passive wheel listener so mouse wheel directly zooms around cursor
@@ -561,7 +559,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       x: snap(cx),
       y: snap(cy),
     };
-    updateLevelMap({ ...mapRef.current, nodes: [...mapRef.current.nodes, nextNode] });
+    upsertMapNode(mapId, nextNode);
     setSelectedNodeId(nextNode.id);
     onInspect('room', room.id);
   };
@@ -578,7 +576,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       x: snap(cx + (cur.nodes.length % 4) * GRID_STEP),
       y: snap(cy + (cur.nodes.length % 4) * GRID_STEP),
     };
-    updateLevelMap({ ...cur, nodes: [...cur.nodes, nextNode] });
+    upsertMapNode(mapId, nextNode);
     setSelectedNodeId(nextNode.id);
     onInspect('room', roomId);
   };
@@ -599,8 +597,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       content: '설명 메모를 입력하세요',
       bgColor: '#fef9c3',
     };
-    const cur = mapRef.current;
-    updateLevelMap({ ...cur, annotations: [...(cur.annotations || []), ann] });
+    upsertMapAnnotation(mapId, ann);
     setSelectedAnnId(ann.id);
   };
 
@@ -612,47 +609,33 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     const baseY = rect ? (rect.height / 2 - pan.y) / zoom - 84 : 120;
 
     const urls = await Promise.all(valid.map((f) => uploadImageFile(f)));
-    const newAnns: AnnotationBox[] = urls.map((url, idx) => ({
-      id: `ann-${uuidv4().slice(0, 8)}`,
-      type: 'image',
-      x: snap(baseX + idx * GRID_STEP),
-      y: snap(baseY + idx * GRID_STEP),
-      width: 216,
-      height: 168,
-      content: url,
-    }));
-    const cur = mapRef.current;
-    updateLevelMap({ ...cur, annotations: [...(cur.annotations || []), ...newAnns] });
+    urls.forEach((url, idx) => {
+      upsertMapAnnotation(mapId, {
+        id: `ann-${uuidv4().slice(0, 8)}`,
+        type: 'image',
+        x: snap(baseX + idx * GRID_STEP),
+        y: snap(baseY + idx * GRID_STEP),
+        width: 216,
+        height: 168,
+        content: url,
+      });
+    });
   };
 
   const removeNode = (nodeId: string) => {
-    const cur = mapRef.current;
-    const nextPipeEdges = pipeEdgesRef.current.filter(
-      (e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId
-    );
-    updateLevelMap({
-      ...cur,
-      nodes: cur.nodes.filter((n) => n.id !== nodeId),
-      edges: cur.edges.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId),
-      pipelineNodes: pipeNodesRef.current,
-      pipelineEdges: nextPipeEdges,
-      aiNodes: undefined,
-    });
+    deleteMapNode(mapId, nodeId);
     if (selectedNodeId === nodeId) setSelectedNodeId(null);
   };
 
   const removeEdge = (edgeId: string) => {
-    const cur = mapRef.current;
-    updateLevelMap({ ...cur, edges: cur.edges.filter((e) => e.id !== edgeId) });
+    deleteMapEdge(mapId, edgeId);
     if (selectedEdgeId === edgeId) setSelectedEdgeId(null);
   };
 
   const updateEdge = (edgeId: string, patch: Partial<LevelMapEdge>) => {
-    const cur = mapRef.current;
-    updateLevelMap({
-      ...cur,
-      edges: cur.edges.map((e) => (e.id === edgeId ? { ...e, ...patch } : e)),
-    });
+    const existing = mapRef.current.edges.find((e) => e.id === edgeId);
+    if (!existing) return;
+    upsertMapEdge(mapId, { ...existing, ...patch });
   };
 
   const toggleDoorAtCell = (room: RoomRecord, nodeId: string, gx: number, gy: number) => {
@@ -662,16 +645,13 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
         ...room,
         doors: (room.doors || []).filter((d) => d.id !== existing.id),
       });
-      const cur = mapRef.current;
-      const filteredEdges = cur.edges.filter(
-        (ed) =>
-          !(
-            (ed.sourceNodeId === nodeId && ed.sourceDoorId === existing.id) ||
-            (ed.targetNodeId === nodeId && ed.targetDoorId === existing.id)
-          )
-      );
-      if (filteredEdges.length !== cur.edges.length) {
-        updateLevelMap({ ...cur, edges: filteredEdges });
+      for (const ed of mapRef.current.edges) {
+        if (
+          (ed.sourceNodeId === nodeId && ed.sourceDoorId === existing.id) ||
+          (ed.targetNodeId === nodeId && ed.targetDoorId === existing.id)
+        ) {
+          deleteMapEdge(mapId, ed.id);
+        }
       }
       return;
     }
@@ -690,19 +670,13 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   };
 
   const updateAnnotation = (annId: string, patch: Partial<AnnotationBox>) => {
-    const cur = mapRef.current;
-    updateLevelMap({
-      ...cur,
-      annotations: (cur.annotations || []).map((a) => (a.id === annId ? { ...a, ...patch } : a)),
-    });
+    const existing = (mapRef.current.annotations || []).find((a) => a.id === annId);
+    if (!existing) return;
+    upsertMapAnnotation(mapId, { ...existing, ...patch });
   };
 
   const removeAnnotation = (annId: string) => {
-    const cur = mapRef.current;
-    updateLevelMap({
-      ...cur,
-      annotations: (cur.annotations || []).filter((a) => a.id !== annId),
-    });
+    deleteMapAnnotation(mapId, annId);
   };
 
   // --- AI Pipeline Node & Wire Handlers ---
@@ -761,7 +735,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
         : 144 + offset;
 
     const node = createPipeNodeObject(type, cx, cy, initialTitle, initialContent);
-    updatePipelineData([...curNodes, node], pipeEdgesRef.current);
+    upsertMapPipeNode(mapId, node);
   };
 
   const addPipeNodeFromWireDrop = (type: PipelineNodeType) => {
@@ -788,10 +762,8 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
             targetNodeId: wireDropMenu.sourceNodeId,
           };
 
-    updatePipelineData(
-      [...pipeNodesRef.current, newNode],
-      [...pipeEdgesRef.current, newEdge]
-    );
+    upsertMapPipeNode(mapId, newNode);
+    upsertMapPipeEdge(mapId, newEdge);
     setWireDropMenu(null);
   };
 
@@ -813,7 +785,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       runStartedBy: undefined,
       runStartedAt: undefined,
     };
-    updatePipelineData([...pipeNodesRef.current, copy], pipeEdgesRef.current);
+    upsertMapPipeNode(mapId, copy);
   };
 
   const handlePickDbEntity = (rawVal: string) => {
@@ -860,10 +832,9 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   };
 
   const patchPipeNode = (nodeId: string, patch: Partial<PipelineNode>) => {
-    updatePipelineData(
-      pipeNodesRef.current.map((n) => (n.id === nodeId ? { ...n, ...patch } : n)),
-      pipeEdgesRef.current
-    );
+    const existing = pipeNodesRef.current.find((n) => n.id === nodeId);
+    if (!existing) return;
+    upsertMapPipeNode(mapId, { ...existing, ...patch });
   };
 
   const handleNodeImageUpload = async (nodeId: string, file: File) => {
@@ -880,17 +851,11 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
   };
 
   const removePipeNode = (nodeId: string) => {
-    updatePipelineData(
-      pipeNodesRef.current.filter((n) => n.id !== nodeId),
-      pipeEdgesRef.current.filter((e) => e.sourceNodeId !== nodeId && e.targetNodeId !== nodeId)
-    );
+    deleteMapPipeNode(mapId, nodeId);
   };
 
   const removePipeEdge = (edgeId: string) => {
-    updatePipelineData(
-      pipeNodesRef.current,
-      pipeEdgesRef.current.filter((e) => e.id !== edgeId)
-    );
+    deleteMapPipeEdge(mapId, edgeId);
     if (selectedPipeEdgeId === edgeId) setSelectedPipeEdgeId(null);
   };
 
@@ -935,14 +900,11 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       (e) => e.sourceNodeId === sourceNodeId && e.targetNodeId === dstNodeId
     );
     if (!exists) {
-      updatePipelineData(pipeNodesRef.current, [
-        ...curEdges,
-        {
-          id: `pedge-${uuidv4().slice(0, 8)}`,
-          sourceNodeId,
-          targetNodeId: dstNodeId,
-        },
-      ]);
+      upsertMapPipeEdge(mapId, {
+        id: `pedge-${uuidv4().slice(0, 8)}`,
+        sourceNodeId,
+        targetNodeId: dstNodeId,
+      });
     }
     setDragState(null);
   };
@@ -1047,7 +1009,11 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const pt = toCanvasCoords(e.clientX, e.clientY);
-    updatePresence({ levelMapCursor: { mapId, x: Math.round(pt.x), y: Math.round(pt.y) } });
+    const now = performance.now();
+    if (now - lastCursorSentRef.current >= 50) {
+      lastCursorSentRef.current = now;
+      updatePresence({ levelMapCursor: { mapId, x: Math.round(pt.x), y: Math.round(pt.y) } });
+    }
 
     if (!dragState) return;
     if (dragState.kind === 'pan') {
@@ -1058,14 +1024,14 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
     } else if (dragState.kind === 'node') {
       const dx = (e.clientX - dragState.startX) / zoom;
       const dy = (e.clientY - dragState.startY) / zoom;
-      updateLevelMap({
-        ...mapRef.current,
-        nodes: mapRef.current.nodes.map((n) =>
-          n.id === dragState.nodeId
-            ? { ...n, x: snap(dragState.origX + dx), y: snap(dragState.origY + dy) }
-            : n
-        ),
-      });
+      const existing = levelNodeMap.get(dragState.nodeId);
+      if (existing) {
+        upsertMapNode(mapId, {
+          ...existing,
+          x: snap(dragState.origX + dx),
+          y: snap(dragState.origY + dy),
+        });
+      }
     } else if (dragState.kind === 'pipe-node') {
       const dx = (e.clientX - dragState.startX) / zoom;
       const dy = (e.clientY - dragState.startY) / zoom;
@@ -1161,7 +1127,6 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       return;
     }
     const isSelfRoom = dragState.sourceNodeId === targetNodeId;
-    const cur = mapRef.current;
     const nextEdge: LevelMapEdge = {
       id: `edge-${uuidv4().slice(0, 8)}`,
       sourceNodeId: dragState.sourceNodeId,
@@ -1171,10 +1136,7 @@ export const LevelDesignCanvas: React.FC<LevelDesignCanvasProps> = ({
       curveStyle: isSelfRoom ? 'arc' : 'bezier',
       arrowStyle: isSelfRoom ? 'forward' : 'none',
     };
-    updateLevelMap({
-      ...cur,
-      edges: [...cur.edges, nextEdge],
-    });
+    upsertMapEdge(mapId, nextEdge);
     setSelectedEdgeId(nextEdge.id);
     setDragState(null);
   };

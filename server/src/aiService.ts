@@ -4,7 +4,13 @@ import path from 'node:path';
 import { v4 as uuidv4 } from 'uuid';
 import { CODEX_HOME_DIR, UPLOADS_DIR, db } from './db.js';
 import { createHistorySnapshot } from './history.js';
-import { getLiveDoc, getWorkspaceSnapshotJson } from './yjsServer.js';
+import {
+  deleteLevelMapEntities,
+  getLiveDoc,
+  getReconstructedLevelMap,
+  getWorkspaceSnapshotJson,
+  writeLevelMapEntitiesFromRecord,
+} from './yjsServer.js';
 
 export type ReasoningEffort = 'low' | 'medium' | 'high';
 export type AiAuthMode = 'codex' | 'apikey';
@@ -653,7 +659,7 @@ function executeWorkspaceTool(
   if (toolName === 'get_level_map') {
     const id = String(args.id || '');
     const file = doc.getMap('files').get(id);
-    const map = doc.getMap('levelMaps').get(id);
+    const map = getReconstructedLevelMap(id) || doc.getMap('levelMaps').get(id);
     return {
       ok: Boolean(map || file),
       summary: `레벨맵 ${id} 조회`,
@@ -844,12 +850,13 @@ function executeWorkspaceTool(
 
   if (toolName === 'update_level_map') {
     const id = String(args.id || '');
-    const mapMap = doc.getMap('levelMaps');
-    const existing = (mapMap.get(id) as Record<string, unknown> | undefined) || {
+    const existing = getReconstructedLevelMap(id) || {
       id,
       nodes: [],
       edges: [],
       annotations: [],
+      pipelineNodes: [],
+      pipelineEdges: [],
     };
     ensureBackup(`레벨맵 수정 ${id}`);
     const next = {
@@ -857,8 +864,10 @@ function executeWorkspaceTool(
       nodes: Array.isArray(args.nodes) ? args.nodes : existing.nodes,
       edges: Array.isArray(args.edges) ? args.edges : existing.edges,
       annotations: Array.isArray(args.annotations) ? args.annotations : existing.annotations,
+      pipelineNodes: existing.pipelineNodes,
+      pipelineEdges: existing.pipelineEdges,
     };
-    doc.transact(() => mapMap.set(id, next), 'ai-tool');
+    doc.transact(() => writeLevelMapEntitiesFromRecord(doc, next as { id: string } & Record<string, unknown>), 'ai-tool');
     return { ok: true, summary: `레벨맵 수정: ${id}`, result: next };
   }
 
@@ -992,7 +1001,6 @@ function executeWorkspaceTool(
     const parentId = args.parentId ? String(args.parentId) : null;
     ensureBackup(`레벨맵 생성 ${name}`);
     const filesMap = doc.getMap('files');
-    const mapsMap = doc.getMap('levelMaps');
     const mapData = {
       id,
       nodes: Array.isArray(args.nodes) ? args.nodes : [],
@@ -1008,7 +1016,7 @@ function executeWorkspaceTool(
         order: filesMap.size,
         createdAt: new Date().toISOString(),
       });
-      mapsMap.set(id, mapData);
+      writeLevelMapEntitiesFromRecord(doc, mapData);
     }, 'ai-tool');
     return { ok: true, summary: `레벨맵 생성: ${name} (${id})`, result: { id, name } };
   }
@@ -1033,7 +1041,7 @@ function executeWorkspaceTool(
       for (const delId of toDelete) {
         filesMap.delete(delId);
         doc.getMap('ideaDocs').delete(delId);
-        doc.getMap('levelMaps').delete(delId);
+        deleteLevelMapEntities(doc, delId);
         doc.getMap('pipelines').delete(delId);
       }
     }, 'ai-tool');

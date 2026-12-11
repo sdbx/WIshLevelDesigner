@@ -1,5 +1,5 @@
 import { runAiAgent, type AiToolLog } from './aiService.js';
-import { getLiveDoc } from './yjsServer.js';
+import { getLiveDoc, getReconstructedLevelMap } from './yjsServer.js';
 
 export type PipelineContainerType = 'levelmap' | 'pipeline';
 export type PipelineRunMode = 'only-this' | 'up-to-here' | 'all';
@@ -94,31 +94,12 @@ function getEffectiveNodesAndEdges(
 ): { nodes: ServerPipelineNode[]; edges: ServerPipelineEdge[]; levelMap?: ServerLevelMapRecord } {
   const doc = getLiveDoc();
   if (containerType === 'levelmap') {
-    const rec = doc.getMap('levelMaps').get(containerId) as ServerLevelMapRecord | undefined;
+    const rec = getReconstructedLevelMap(containerId) as ServerLevelMapRecord | undefined;
     if (!rec) {
       return { nodes: [], edges: [] };
     }
-    const base = Array.isArray(rec.pipelineNodes) ? rec.pipelineNodes : [];
-    const seenIds = new Set(base.map((n) => n.id));
-    const legacy: ServerPipelineNode[] = (Array.isArray(rec.aiNodes) ? rec.aiNodes : [])
-      .filter((a) => !seenIds.has(a.id))
-      .map((a) => ({
-        id: a.id,
-        type: 'ai',
-        title: a.title,
-        x: a.x,
-        y: a.y,
-        width: a.width || 336,
-        content: a.content,
-        allowDbWrite: a.allowDbWrite,
-        allowWebSearch: a.allowWebSearch,
-        cachedOutput: a.cachedOutput,
-        cachedImageUrl: a.cachedImageUrl,
-        cachedAt: a.cachedAt,
-        lastToolLogs: a.lastToolLogs,
-      }));
     return {
-      nodes: [...base, ...legacy],
+      nodes: Array.isArray(rec.pipelineNodes) ? rec.pipelineNodes : [],
       edges: Array.isArray(rec.pipelineEdges) ? rec.pipelineEdges : [],
       levelMap: rec,
     };
@@ -142,38 +123,45 @@ function patchPipelineNodesInDoc(
   const doc = getLiveDoc();
   doc.transact(() => {
     if (containerType === 'levelmap') {
-      const mapsMap = doc.getMap('levelMaps');
-      const cur = mapsMap.get(containerId) as ServerLevelMapRecord | undefined;
-      if (!cur) return;
-      const base = Array.isArray(cur.pipelineNodes) ? cur.pipelineNodes : [];
-      const seenIds = new Set(base.map((n) => n.id));
-      const legacy: ServerPipelineNode[] = (Array.isArray(cur.aiNodes) ? cur.aiNodes : [])
-        .filter((a) => !seenIds.has(a.id))
-        .map((a) => ({
-          id: a.id,
-          type: 'ai',
-          title: a.title,
-          x: a.x,
-          y: a.y,
-          width: a.width || 336,
-          content: a.content,
-          allowDbWrite: a.allowDbWrite,
-          allowWebSearch: a.allowWebSearch,
-          cachedOutput: a.cachedOutput,
-          cachedImageUrl: a.cachedImageUrl,
-          cachedAt: a.cachedAt,
-          lastToolLogs: a.lastToolLogs,
-        }));
-      const mergedNodes = [...base, ...legacy];
-      const curEdges = Array.isArray(cur.pipelineEdges) ? cur.pipelineEdges : [];
-      const next = updater(mergedNodes, curEdges);
-      const nextRecord: ServerLevelMapRecord = {
-        ...cur,
-        pipelineNodes: next.nodes,
-        pipelineEdges: next.edges ?? curEdges,
-      };
-      delete nextRecord.aiNodes;
-      mapsMap.set(containerId, nextRecord);
+      const rec = getReconstructedLevelMap(containerId) as ServerLevelMapRecord | undefined;
+      if (!rec) return;
+      const curNodes = Array.isArray(rec.pipelineNodes) ? rec.pipelineNodes : [];
+      const curEdges = Array.isArray(rec.pipelineEdges) ? rec.pipelineEdges : [];
+      const next = updater(curNodes, curEdges);
+      const entities = doc.getMap('levelMapEntities');
+      const prefix = `${containerId}::`;
+
+      const prevNodeMap = new Map(curNodes.map((n) => [n.id, JSON.stringify(n)]));
+      const nextNodeIds = new Set<string>();
+      for (const n of next.nodes) {
+        nextNodeIds.add(n.id);
+        const key = `${prefix}pnode::${n.id}`;
+        if (!entities.has(key) || prevNodeMap.get(n.id) !== JSON.stringify(n)) {
+          entities.set(key, n);
+        }
+      }
+      for (const old of curNodes) {
+        if (!nextNodeIds.has(old.id)) {
+          entities.delete(`${prefix}pnode::${old.id}`);
+        }
+      }
+
+      if (next.edges) {
+        const prevEdgeMap = new Map(curEdges.map((e) => [e.id, JSON.stringify(e)]));
+        const nextEdgeIds = new Set<string>();
+        for (const e of next.edges) {
+          nextEdgeIds.add(e.id);
+          const key = `${prefix}pedge::${e.id}`;
+          if (!entities.has(key) || prevEdgeMap.get(e.id) !== JSON.stringify(e)) {
+            entities.set(key, e);
+          }
+        }
+        for (const old of curEdges) {
+          if (!nextEdgeIds.has(old.id)) {
+            entities.delete(`${prefix}pedge::${old.id}`);
+          }
+        }
+      }
     } else {
       const pipeMap = doc.getMap('pipelines');
       const cur = pipeMap.get(containerId) as ServerPipelineRecord | undefined;
@@ -193,22 +181,13 @@ function patchPipelineNodesInDoc(
 export function clearStalePipelineRunStates(): void {
   const doc = getLiveDoc();
   doc.transact(() => {
-    const levelMaps = doc.getMap('levelMaps');
-    levelMaps.forEach((rawVal, mapId) => {
-      const rec = rawVal as ServerLevelMapRecord;
-      if (!Array.isArray(rec?.pipelineNodes)) return;
-      const dirty = rec.pipelineNodes.some(
-        (n) => n.runStatus === 'running' || n.runStatus === 'queued'
-      );
-      if (!dirty) return;
-      levelMaps.set(mapId, {
-        ...rec,
-        pipelineNodes: rec.pipelineNodes.map((n) =>
-          n.runStatus === 'running' || n.runStatus === 'queued'
-            ? { ...n, runStatus: 'idle', runError: undefined }
-            : n
-        ),
-      });
+    const entities = doc.getMap('levelMapEntities');
+    entities.forEach((rawVal, key) => {
+      if (!key.includes('::pnode::')) return;
+      const n = rawVal as ServerPipelineNode | undefined;
+      if (n && (n.runStatus === 'running' || n.runStatus === 'queued')) {
+        entities.set(key, { ...n, runStatus: 'idle', runError: undefined });
+      }
     });
 
     const pipelines = doc.getMap('pipelines');

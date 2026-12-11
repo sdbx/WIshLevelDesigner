@@ -4,14 +4,19 @@ import * as Y from 'yjs';
 import type {
   ActionRecord,
   AiChatFileRecord,
+  AnnotationBox,
   AttributeRecord,
   AuthUser,
   EntityType,
   FileNode,
   IdeaDocRecord,
   ItemRecord,
+  LevelMapEdge,
+  LevelMapNode,
   LevelMapRecord,
   PeerAwareness,
+  PipelineEdge,
+  PipelineNode,
   PipelineRecord,
   RoomRecord,
 } from '../types/workspace';
@@ -40,6 +45,16 @@ interface WorkspaceContextValue extends WorkspaceSnapshot {
   deleteFileRecursive: (id: string) => void;
   updateIdeaDoc: (id: string, content: string) => void;
   updateLevelMap: (map: LevelMapRecord) => void;
+  upsertMapNode: (mapId: string, node: LevelMapNode) => void;
+  deleteMapNode: (mapId: string, nodeId: string) => void;
+  upsertMapEdge: (mapId: string, edge: LevelMapEdge) => void;
+  deleteMapEdge: (mapId: string, edgeId: string) => void;
+  upsertMapAnnotation: (mapId: string, ann: AnnotationBox) => void;
+  deleteMapAnnotation: (mapId: string, annId: string) => void;
+  upsertMapPipeNode: (mapId: string, node: PipelineNode) => void;
+  deleteMapPipeNode: (mapId: string, nodeId: string) => void;
+  upsertMapPipeEdge: (mapId: string, edge: PipelineEdge) => void;
+  deleteMapPipeEdge: (mapId: string, edgeId: string) => void;
   updatePipeline: (pipeline: PipelineRecord) => void;
   updateAiChat: (chat: AiChatFileRecord) => void;
   getEntityName: (type: EntityType, id: string) => string;
@@ -61,6 +76,100 @@ function mapToRecord<T>(ymap: Y.Map<T>): Record<string, T> {
     rec[key] = val;
   });
   return rec;
+}
+
+type StoredLevelMapEntry = LevelMapRecord & { _v?: number };
+
+function reconstructLevelMaps(doc: Y.Doc): Record<string, LevelMapRecord> {
+  const levelMaps = doc.getMap<StoredLevelMapEntry>('levelMaps');
+  const entities = doc.getMap<unknown>('levelMapEntities');
+  const out: Record<string, LevelMapRecord> = {};
+
+  const ensureMap = (id: string): LevelMapRecord => {
+    if (!out[id]) {
+      out[id] = {
+        id,
+        nodes: [],
+        edges: [],
+        annotations: [],
+        pipelineNodes: [],
+        pipelineEdges: [],
+      };
+    }
+    return out[id];
+  };
+
+  levelMaps.forEach((rec, mapId) => {
+    const target = ensureMap(mapId);
+    if (rec && rec._v !== 2) {
+      if (Array.isArray(rec.nodes)) target.nodes.push(...rec.nodes);
+      if (Array.isArray(rec.edges)) target.edges.push(...rec.edges);
+      if (Array.isArray(rec.annotations)) target.annotations.push(...rec.annotations);
+      if (Array.isArray(rec.pipelineNodes)) {
+        target.pipelineNodes = [...(target.pipelineNodes || []), ...rec.pipelineNodes];
+      }
+      if (Array.isArray(rec.aiNodes)) {
+        target.aiNodes = rec.aiNodes;
+      }
+      if (Array.isArray(rec.pipelineEdges)) {
+        target.pipelineEdges = [...(target.pipelineEdges || []), ...rec.pipelineEdges];
+      }
+    }
+  });
+
+  entities.forEach((val, key) => {
+    const firstSep = key.indexOf('::');
+    if (firstSep === -1) return;
+    const mapId = key.slice(0, firstSep);
+    const rest = key.slice(firstSep + 2);
+    const secondSep = rest.indexOf('::');
+    if (secondSep === -1) return;
+    const kind = rest.slice(0, secondSep);
+    const target = ensureMap(mapId);
+    if (kind === 'node') target.nodes.push(val as LevelMapNode);
+    else if (kind === 'edge') target.edges.push(val as LevelMapEdge);
+    else if (kind === 'ann') target.annotations.push(val as AnnotationBox);
+    else if (kind === 'pnode') target.pipelineNodes!.push(val as PipelineNode);
+    else if (kind === 'pedge') target.pipelineEdges!.push(val as PipelineEdge);
+  });
+
+  return out;
+}
+
+function diffWriteLevelMapEntities(doc: Y.Doc, map: LevelMapRecord): void {
+  const levelMaps = doc.getMap<StoredLevelMapEntry>('levelMaps');
+  const entities = doc.getMap<unknown>('levelMapEntities');
+  const curRegistry = levelMaps.get(map.id);
+  if (!curRegistry || curRegistry._v !== 2) {
+    levelMaps.set(map.id, { id: map.id, _v: 2 } as unknown as StoredLevelMapEntry);
+  }
+
+  const prefix = `${map.id}::`;
+  const syncKind = <T extends { id: string }>(kind: string, itemsList: T[]) => {
+    const kPrefix = `${prefix}${kind}::`;
+    const nextIds = new Set<string>();
+    for (const item of itemsList) {
+      if (!item?.id) continue;
+      nextIds.add(item.id);
+      const key = `${kPrefix}${item.id}`;
+      const existing = entities.get(key);
+      if (!existing || JSON.stringify(existing) !== JSON.stringify(item)) {
+        entities.set(key, item);
+      }
+    }
+    Array.from(entities.keys()).forEach((k) => {
+      if (k.startsWith(kPrefix)) {
+        const eid = k.slice(kPrefix.length);
+        if (!nextIds.has(eid)) entities.delete(k);
+      }
+    });
+  };
+
+  syncKind('node', map.nodes || []);
+  syncKind('edge', map.edges || []);
+  syncKind('ann', map.annotations || []);
+  syncKind('pnode', map.pipelineNodes || []);
+  syncKind('pedge', map.pipelineEdges || []);
 }
 
 export const WorkspaceProvider: React.FC<{
@@ -104,7 +213,7 @@ export const WorkspaceProvider: React.FC<{
         rooms: mapToArray(doc.getMap<RoomRecord>('rooms')),
         files: mapToArray(doc.getMap<FileNode>('files')),
         ideaDocs: mapToRecord(doc.getMap<IdeaDocRecord>('ideaDocs')),
-        levelMaps: mapToRecord(doc.getMap<LevelMapRecord>('levelMaps')),
+        levelMaps: reconstructLevelMaps(doc),
         pipelines: mapToRecord(doc.getMap<PipelineRecord>('pipelines')),
         aiChats: mapToRecord(doc.getMap<AiChatFileRecord>('aiChats')),
       });
@@ -126,13 +235,26 @@ export const WorkspaceProvider: React.FC<{
       setPeers(list);
     };
 
-    client.doc.on('update', syncSnapshot);
+    let rafId: number | null = null;
+    const handleDocUpdate = (_update: Uint8Array, origin: unknown) => {
+      if (origin == null) {
+        syncSnapshot();
+      } else if (rafId === null) {
+        rafId = requestAnimationFrame(() => {
+          rafId = null;
+          syncSnapshot();
+        });
+      }
+    };
+
+    client.doc.on('update', handleDocUpdate);
     client.awareness.on('change', syncAwareness);
     syncSnapshot();
     syncAwareness();
 
     return () => {
-      client.doc.off('update', syncSnapshot);
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      client.doc.off('update', handleDocUpdate);
       client.awareness.off('change', syncAwareness);
       client.destroy();
       clientRef.current = null;
@@ -253,8 +375,35 @@ export const WorkspaceProvider: React.FC<{
     if (!doc) return;
     doc.transact(() => {
       doc.getMap('rooms').delete(id);
-      const levelMaps = doc.getMap<LevelMapRecord>('levelMaps');
+      const entities = doc.getMap<unknown>('levelMapEntities');
+      const removedByMap = new Map<string, Set<string>>();
+      entities.forEach((val, key) => {
+        const parts = key.split('::');
+        if (parts.length < 3 || parts[1] !== 'node') return;
+        const n = val as LevelMapNode;
+        if (n?.roomId === id) {
+          const mapId = parts[0];
+          if (!removedByMap.has(mapId)) removedByMap.set(mapId, new Set());
+          removedByMap.get(mapId)!.add(n.id);
+          entities.delete(key);
+        }
+      });
+      removedByMap.forEach((nodeIds, mapId) => {
+        const edgePrefix = `${mapId}::edge::`;
+        const pedgePrefix = `${mapId}::pedge::`;
+        Array.from(entities.keys()).forEach((k) => {
+          if (k.startsWith(edgePrefix) || k.startsWith(pedgePrefix)) {
+            const ed = entities.get(k) as { sourceNodeId?: string; targetNodeId?: string } | undefined;
+            if (ed && ((ed.sourceNodeId && nodeIds.has(ed.sourceNodeId)) || (ed.targetNodeId && nodeIds.has(ed.targetNodeId)))) {
+              entities.delete(k);
+            }
+          }
+        });
+      });
+
+      const levelMaps = doc.getMap<StoredLevelMapEntry>('levelMaps');
       levelMaps.forEach((lm, key) => {
+        if (lm._v === 2) return;
         const removedNodeIds = new Set(lm.nodes.filter((n) => n.roomId === id).map((n) => n.id));
         if (removedNodeIds.size > 0) {
           levelMaps.set(key, {
@@ -278,12 +427,10 @@ export const WorkspaceProvider: React.FC<{
         doc.getMap<IdeaDocRecord>('ideaDocs').set(file.id, { id: file.id, content: '' });
       }
       if (file.type === 'levelmap' && !doc.getMap('levelMaps').has(file.id)) {
-        doc.getMap<LevelMapRecord>('levelMaps').set(file.id, {
+        doc.getMap<StoredLevelMapEntry>('levelMaps').set(file.id, {
           id: file.id,
-          nodes: [],
-          edges: [],
-          annotations: [],
-        });
+          _v: 2,
+        } as unknown as StoredLevelMapEntry);
       }
       if (file.type === 'pipeline' && !doc.getMap('pipelines').has(file.id)) {
         doc.getMap<PipelineRecord>('pipelines').set(file.id, {
@@ -325,6 +472,11 @@ export const WorkspaceProvider: React.FC<{
         filesMap.delete(delId);
         doc.getMap('ideaDocs').delete(delId);
         doc.getMap('levelMaps').delete(delId);
+        const entities = doc.getMap('levelMapEntities');
+        const prefix = `${delId}::`;
+        Array.from(entities.keys()).forEach((k) => {
+          if (k.startsWith(prefix)) entities.delete(k);
+        });
         doc.getMap('pipelines').delete(delId);
         doc.getMap('aiChats').delete(delId);
       }
@@ -343,7 +495,108 @@ export const WorkspaceProvider: React.FC<{
     const doc = clientRef.current?.doc;
     if (!doc) return;
     doc.transact(() => {
-      doc.getMap<LevelMapRecord>('levelMaps').set(map.id, map);
+      diffWriteLevelMapEntities(doc, map);
+    });
+  }, []);
+
+  const upsertMapNode = useCallback((mapId: string, node: LevelMapNode) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').set(`${mapId}::node::${node.id}`, node);
+    });
+  }, []);
+
+  const deleteMapNode = useCallback((mapId: string, nodeId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      const entities = doc.getMap('levelMapEntities');
+      entities.delete(`${mapId}::node::${nodeId}`);
+      const edgePrefix = `${mapId}::edge::`;
+      const pedgePrefix = `${mapId}::pedge::`;
+      Array.from(entities.keys()).forEach((k) => {
+        if (k.startsWith(edgePrefix) || k.startsWith(pedgePrefix)) {
+          const ed = entities.get(k) as { sourceNodeId?: string; targetNodeId?: string } | undefined;
+          if (ed && (ed.sourceNodeId === nodeId || ed.targetNodeId === nodeId)) {
+            entities.delete(k);
+          }
+        }
+      });
+    });
+  }, []);
+
+  const upsertMapEdge = useCallback((mapId: string, edge: LevelMapEdge) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').set(`${mapId}::edge::${edge.id}`, edge);
+    });
+  }, []);
+
+  const deleteMapEdge = useCallback((mapId: string, edgeId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').delete(`${mapId}::edge::${edgeId}`);
+    });
+  }, []);
+
+  const upsertMapAnnotation = useCallback((mapId: string, ann: AnnotationBox) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').set(`${mapId}::ann::${ann.id}`, ann);
+    });
+  }, []);
+
+  const deleteMapAnnotation = useCallback((mapId: string, annId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').delete(`${mapId}::ann::${annId}`);
+    });
+  }, []);
+
+  const upsertMapPipeNode = useCallback((mapId: string, node: PipelineNode) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').set(`${mapId}::pnode::${node.id}`, node);
+    });
+  }, []);
+
+  const deleteMapPipeNode = useCallback((mapId: string, nodeId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      const entities = doc.getMap('levelMapEntities');
+      entities.delete(`${mapId}::pnode::${nodeId}`);
+      const pedgePrefix = `${mapId}::pedge::`;
+      Array.from(entities.keys()).forEach((k) => {
+        if (k.startsWith(pedgePrefix)) {
+          const ed = entities.get(k) as { sourceNodeId?: string; targetNodeId?: string } | undefined;
+          if (ed && (ed.sourceNodeId === nodeId || ed.targetNodeId === nodeId)) {
+            entities.delete(k);
+          }
+        }
+      });
+    });
+  }, []);
+
+  const upsertMapPipeEdge = useCallback((mapId: string, edge: PipelineEdge) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').set(`${mapId}::pedge::${edge.id}`, edge);
+    });
+  }, []);
+
+  const deleteMapPipeEdge = useCallback((mapId: string, edgeId: string) => {
+    const doc = clientRef.current?.doc;
+    if (!doc) return;
+    doc.transact(() => {
+      doc.getMap('levelMapEntities').delete(`${mapId}::pedge::${edgeId}`);
     });
   }, []);
 
@@ -423,10 +676,12 @@ export const WorkspaceProvider: React.FC<{
       }
 
       if (parsed.levelMaps && typeof parsed.levelMaps === 'object') {
-        const m = doc.getMap<LevelMapRecord>('levelMaps');
+        const m = doc.getMap<StoredLevelMapEntry>('levelMaps');
+        const entities = doc.getMap<unknown>('levelMapEntities');
         Array.from(m.keys()).forEach((k) => m.delete(k));
+        Array.from(entities.keys()).forEach((k) => entities.delete(k));
         for (const [k, v] of Object.entries(parsed.levelMaps)) {
-          m.set(k, v);
+          diffWriteLevelMapEntities(doc, { ...v, id: v.id || k });
         }
       }
 
@@ -468,6 +723,16 @@ export const WorkspaceProvider: React.FC<{
       deleteFileRecursive,
       updateIdeaDoc,
       updateLevelMap,
+      upsertMapNode,
+      deleteMapNode,
+      upsertMapEdge,
+      deleteMapEdge,
+      upsertMapAnnotation,
+      deleteMapAnnotation,
+      upsertMapPipeNode,
+      deleteMapPipeNode,
+      upsertMapPipeEdge,
+      deleteMapPipeEdge,
       updatePipeline,
       updateAiChat,
       getEntityName,
@@ -494,6 +759,16 @@ export const WorkspaceProvider: React.FC<{
       deleteFileRecursive,
       updateIdeaDoc,
       updateLevelMap,
+      upsertMapNode,
+      deleteMapNode,
+      upsertMapEdge,
+      deleteMapEdge,
+      upsertMapAnnotation,
+      deleteMapAnnotation,
+      upsertMapPipeNode,
+      deleteMapPipeNode,
+      upsertMapPipeEdge,
+      deleteMapPipeEdge,
       updatePipeline,
       updateAiChat,
       getEntityName,
