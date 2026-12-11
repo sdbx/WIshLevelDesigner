@@ -21,15 +21,28 @@ export interface WorkspaceSnapshot {
 }
 
 const MENTION_REGEX = /\[\[(item|attr|action|room):([^\]]+)\]\]/g;
+const HTML_MENTION_SPAN_REGEX = /<span\b[^>]*data-entity-mention[^>]*>/gi;
 
 export function extractMentions(text: string): Array<{ type: EntityType; id: string }> {
   const results: Array<{ type: EntityType; id: string }> = [];
   if (!text) return results;
+
   let match: RegExpExecArray | null;
   const regex = new RegExp(MENTION_REGEX.source, 'g');
   while ((match = regex.exec(text)) !== null) {
     results.push({ type: match[1] as EntityType, id: match[2] });
   }
+
+  const htmlRegex = new RegExp(HTML_MENTION_SPAN_REGEX.source, 'gi');
+  while ((match = htmlRegex.exec(text)) !== null) {
+    const tag = match[0];
+    const typeMatch = tag.match(/data-entity-type=["'](item|attr|action|room)["']/i);
+    const idMatch = tag.match(/data-entity-id=["']([^"']+)["']/i);
+    if (typeMatch && idMatch) {
+      results.push({ type: typeMatch[1] as EntityType, id: idMatch[1] });
+    }
+  }
+
   return results;
 }
 
