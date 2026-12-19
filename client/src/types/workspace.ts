@@ -89,6 +89,7 @@ export interface FileNode {
 export interface IdeaDocRecord {
   id: string;
   content: string;
+  externalUpdatedAt?: number;
 }
 
 export interface LevelMapNode {
@@ -242,6 +243,9 @@ export interface AiChatFileRecord {
   allowDbWrite?: boolean;
   allowWebSearch?: boolean;
   includePageContext?: boolean;
+  isRunning?: boolean;
+  runningBy?: string;
+  runningStartedAt?: string;
 }
 
 export interface AuthUser {

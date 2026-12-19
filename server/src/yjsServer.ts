@@ -598,7 +598,14 @@ export function restoreDocFromState(stateBytes: Uint8Array): void {
         targetMap.delete(k);
       }
       sourceMap.forEach((v, k) => {
-        targetMap.set(k, v);
+        if (mapName === 'ideaDocs' && v && typeof v === 'object') {
+          targetMap.set(k, {
+            ...(v as Record<string, unknown>),
+            externalUpdatedAt: Date.now(),
+          });
+        } else {
+          targetMap.set(k, v);
+        }
       });
     }
   }, 'history-rollback');

@@ -6,6 +6,7 @@ import {
   Globe,
   Loader2,
   MessageSquare,
+  RefreshCw,
   RotateCcw,
   Send,
   Settings,
@@ -16,7 +17,12 @@ import {
 } from 'lucide-react';
 import { v4 as uuidv4 } from 'uuid';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { rollbackWorkspaceHistory, runAiChatApi } from '../../lib/api';
+import {
+  rollbackWorkspaceHistory,
+  runAiChatApi,
+  startSharedAiChatJobApi,
+  stopSharedAiChatJobApi,
+} from '../../lib/api';
 import type { AiChatFileRecord, AiChatMessage, EntityType } from '../../types/workspace';
 import { MentionEditor } from '../editor/MentionEditor';
 import { MentionText } from '../editor/MentionText';
@@ -211,6 +217,17 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   }, [storageKey, localMessages, localIncludePageContext, localAllowDbWrite, localAllowWebSearch]);
 
   const messages = sharedChat ? sharedChat.messages || [] : localMessages;
+  const isSharedRunning = Boolean(activeFileId && sharedChat?.isRunning);
+  const isBusy = activeFileId ? isSharedRunning || sending : sending;
+
+  useEffect(() => {
+    const timer = setTimeout(
+      () => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }),
+      40
+    );
+    return () => clearTimeout(timer);
+  }, [messages.length, isBusy]);
+
   const includePageContext = sharedChat
     ? sharedChat.includePageContext ?? true
     : localIncludePageContext;
@@ -279,30 +296,43 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   };
 
   const handleStop = () => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    if (activeFileId) {
+      void stopSharedAiChatJobApi(activeFileId);
+    } else {
+      abortRef.current?.abort();
+      abortRef.current = null;
+    }
   };
 
-  const handleSend = async () => {
-    const clean = prompt.trim();
-    if (!clean || sending) return;
-
-    const priorMessages = activeFileId
-      ? aiChatsRef.current[activeFileId]?.messages || []
-      : localMessagesRef.current;
-
-    const userMsg: AiChatMessage = {
-      id: uuidv4(),
-      role: 'user',
-      content: clean,
-      senderName: user.displayName,
-      senderColor: user.color,
-      createdAt: new Date().toISOString(),
-    };
-
-    appendMessageToActiveChat(userMsg);
-    setPrompt('');
+  const dispatchAiPrompt = async (
+    promptText: string,
+    priorHistory: Array<{ role: 'user' | 'assistant'; content: string }>
+  ) => {
     setSending(true);
+
+    if (activeFileId) {
+      try {
+        await startSharedAiChatJobApi({
+          chatId: activeFileId,
+          prompt: promptText,
+          history: priorHistory,
+          pageContext: includePageContext ? pageContext : null,
+          allowDbWrite,
+          allowWebSearch,
+        });
+      } catch (err) {
+        appendMessageToActiveChat({
+          id: uuidv4(),
+          role: 'assistant',
+          content: `오류: ${err instanceof Error ? err.message : '요청 시작 실패'}`,
+          createdAt: new Date().toISOString(),
+        });
+      } finally {
+        setSending(false);
+        setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
+      }
+      return;
+    }
 
     const ac = new AbortController();
     abortRef.current = ac;
@@ -310,8 +340,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     try {
       const res = await runAiChatApi(
         {
-          prompt: clean,
-          history: priorMessages.map((m) => ({ role: m.role, content: m.content })),
+          prompt: promptText,
+          history: priorHistory,
           pageContext: includePageContext ? pageContext : null,
           allowDbWrite,
           allowWebSearch,
@@ -342,6 +372,54 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       setSending(false);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 60);
     }
+  };
+
+  const handleSend = async () => {
+    const clean = prompt.trim();
+    if (!clean || isBusy) return;
+
+    const priorMessages = activeFileId
+      ? aiChatsRef.current[activeFileId]?.messages || []
+      : localMessagesRef.current;
+
+    const userMsg: AiChatMessage = {
+      id: uuidv4(),
+      role: 'user',
+      content: clean,
+      senderName: user.displayName,
+      senderColor: user.color,
+      createdAt: new Date().toISOString(),
+    };
+
+    appendMessageToActiveChat(userMsg);
+    setPrompt('');
+    await dispatchAiPrompt(
+      clean,
+      priorMessages.map((m) => ({ role: m.role, content: m.content }))
+    );
+  };
+
+  const handleRetry = (assistantMsgIdx: number) => {
+    if (isBusy) return;
+    let userIdx = -1;
+    for (let i = assistantMsgIdx - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'user') {
+        userIdx = i;
+        break;
+      }
+    }
+    if (userIdx === -1) return;
+
+    const priorHistory = messages
+      .slice(0, userIdx)
+      .filter(
+        (m) =>
+          !m.content.startsWith('오류:') &&
+          m.content !== '요청이 사용자에 의해 중단되었습니다.'
+      )
+      .map((m) => ({ role: m.role, content: m.content }));
+
+    void dispatchAiPrompt(messages[userIdx].content, priorHistory);
   };
 
   const handleQuickRollback = async (snapshotId: string) => {
@@ -528,8 +606,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           </div>
         )}
 
-        {messages.map((msg) => {
+        {messages.map((msg, msgIdx) => {
           const isUser = msg.role === 'user';
+          const isRetryableError =
+            !isUser &&
+            (msg.content.startsWith('오류:') ||
+              msg.content === '요청이 사용자에 의해 중단되었습니다.') &&
+            messages.slice(0, msgIdx).some((m) => m.role === 'user');
           return (
             <div
               key={msg.id}
@@ -583,15 +666,29 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
                   {rollingBackId === msg.backupSnapshotId ? '롤백 중...' : '이 작업 롤백'}
                 </button>
               )}
+
+              {isRetryableError && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => handleRetry(msgIdx)}
+                  className="mt-1.5 px-2.5 py-1 rounded-md bg-blue-50 hover:bg-blue-100 disabled:opacity-50 border border-blue-200 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  다시 시도
+                </button>
+              )}
             </div>
           );
         })}
 
-        {sending && (
+        {isBusy && (
           <div className="flex items-center justify-between gap-2 text-xs text-[#656d76] px-2.5 py-2 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb]">
             <span className="flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-600" />
-              AI가 작업 중입니다...
+              {sharedChat?.runningBy
+                ? `${sharedChat.runningBy}님의 요청을 AI가 백그라운드에서 처리 중입니다...`
+                : 'AI가 작업 중입니다...'}
             </span>
             <button
               type="button"
@@ -622,7 +719,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             <span className="text-[10px] text-[#8c959f]">
               {activeFileId ? '공유 파일에 실시간 저장됨' : 'Enter 전송 · Shift+Enter 줄바꿈'}
             </span>
-            {sending ? (
+            {isBusy ? (
               <button
                 type="button"
                 onClick={handleStop}

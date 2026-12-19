@@ -200,6 +200,29 @@ export async function runAiChatApi(
   });
 }
 
+export async function startSharedAiChatJobApi(params: {
+  chatId: string;
+  prompt: string;
+  history: Array<{ role: 'user' | 'assistant'; content: string }>;
+  pageContext?: Record<string, unknown> | null;
+  allowDbWrite: boolean;
+  allowWebSearch: boolean;
+}): Promise<{ ok: boolean; chatId: string }> {
+  return apiFetch('/api/ai/chat/start', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function stopSharedAiChatJobApi(
+  chatId: string
+): Promise<{ ok: boolean; stopped: boolean }> {
+  return apiFetch('/api/ai/chat/stop', {
+    method: 'POST',
+    body: JSON.stringify({ chatId }),
+  });
+}
+
 export async function runAiPipelineNodeApi(
   params: {
     prompt: string;

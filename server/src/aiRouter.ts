@@ -19,6 +19,7 @@ import {
   type PipelineContainerType,
   type PipelineRunMode,
 } from './pipelineRunner.js';
+import { startSharedChatJob, stopSharedChatJob } from './chatRunner.js';
 
 export const aiRouter = Router();
 
@@ -106,6 +107,47 @@ aiRouter.post('/chat', requireAuth, async (req: AuthenticatedRequest, res: Respo
       error: err instanceof Error ? err.message : 'AI 챗봇 실행 중 오류가 발생했습니다.',
     });
   }
+});
+
+aiRouter.post('/chat/start', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const chatId = String(req.body?.chatId || '').trim();
+    const prompt = String(req.body?.prompt || '').trim();
+    if (!chatId) {
+      res.status(400).json({ error: '공유 채팅 파일 ID가 필요합니다.' });
+      return;
+    }
+    if (!prompt) {
+      res.status(400).json({ error: '질문이나 지시사항을 입력해주세요.' });
+      return;
+    }
+
+    const actorLabel = req.user?.displayName || req.user?.username || 'member';
+    const result = startSharedChatJob({
+      chatId,
+      prompt,
+      history: Array.isArray(req.body?.history) ? req.body.history : [],
+      pageContext: req.body?.pageContext || null,
+      allowDbWrite: Boolean(req.body?.allowDbWrite),
+      allowWebSearch: Boolean(req.body?.allowWebSearch),
+      actorLabel,
+    });
+    res.status(202).json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : '공유 AI 채팅 작업 시작 실패',
+    });
+  }
+});
+
+aiRouter.post('/chat/stop', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const chatId = String(req.body?.chatId || '').trim();
+  if (!chatId) {
+    res.status(400).json({ error: '공유 채팅 파일 ID가 필요합니다.' });
+    return;
+  }
+  const result = stopSharedChatJob(chatId);
+  res.json({ ok: true, ...result });
 });
 
 aiRouter.post('/pipeline/run-node', requireAuth, async (req: AuthenticatedRequest, res: Response) => {

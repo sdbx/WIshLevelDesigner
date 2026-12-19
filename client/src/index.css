@@ -246,3 +246,85 @@
 .tiptap-notion th p {
   margin: 0;
 }
+
+/* Notion-style block extras */
+.tiptap-notion .notion-callout-body > * + *,
+.tiptap-notion .notion-toggle-body > * + * {
+  margin-top: 0.35em;
+}
+
+.tiptap-notion .notion-callout-body p,
+.tiptap-notion .notion-toggle-body p {
+  margin: 0;
+}
+
+/* GitHub Light syntax highlighting for lowlight code blocks */
+.tiptap-notion .notion-code-block pre code {
+  display: block;
+  background: transparent;
+  color: #24292f;
+  padding: 0;
+  font-size: inherit;
+  white-space: pre;
+}
+
+.tiptap-notion pre code .hljs-comment,
+.tiptap-notion pre code .hljs-quote {
+  color: #6e7781;
+  font-style: italic;
+}
+
+.tiptap-notion pre code .hljs-keyword,
+.tiptap-notion pre code .hljs-selector-tag,
+.tiptap-notion pre code .hljs-doctag,
+.tiptap-notion pre code .hljs-operator {
+  color: #cf222e;
+}
+
+.tiptap-notion pre code .hljs-string,
+.tiptap-notion pre code .hljs-regexp,
+.tiptap-notion pre code .hljs-addition,
+.tiptap-notion pre code .hljs-meta .hljs-string {
+  color: #0a3069;
+}
+
+.tiptap-notion pre code .hljs-number,
+.tiptap-notion pre code .hljs-literal,
+.tiptap-notion pre code .hljs-variable,
+.tiptap-notion pre code .hljs-template-variable,
+.tiptap-notion pre code .hljs-attr,
+.tiptap-notion pre code .hljs-attribute {
+  color: #0550ae;
+}
+
+.tiptap-notion pre code .hljs-title,
+.tiptap-notion pre code .hljs-section,
+.tiptap-notion pre code .hljs-function .hljs-title {
+  color: #8250df;
+}
+
+.tiptap-notion pre code .hljs-type,
+.tiptap-notion pre code .hljs-built_in,
+.tiptap-notion pre code .hljs-class .hljs-title,
+.tiptap-notion pre code .hljs-name {
+  color: #953800;
+}
+
+.tiptap-notion pre code .hljs-symbol,
+.tiptap-notion pre code .hljs-bullet,
+.tiptap-notion pre code .hljs-link {
+  color: #0969da;
+}
+
+.tiptap-notion pre code .hljs-deletion {
+  color: #82071e;
+  background-color: #ffebe9;
+}
+
+.tiptap-notion pre code .hljs-emphasis {
+  font-style: italic;
+}
+
+.tiptap-notion pre code .hljs-strong {
+  font-weight: 700;
+}

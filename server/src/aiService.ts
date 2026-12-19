@@ -899,7 +899,7 @@ function executeWorkspaceTool(
         order: filesMap.size,
         createdAt: new Date().toISOString(),
       });
-      docsMap.set(id, { id, content });
+      docsMap.set(id, { id, content, externalUpdatedAt: Date.now() });
     }, 'ai-tool');
     return { ok: true, summary: `아이디어 문서 생성: ${name} (${id})`, result: { id, name } };
   }
@@ -912,7 +912,7 @@ function executeWorkspaceTool(
     const filesMap = doc.getMap('files');
     const docsMap = doc.getMap('ideaDocs');
     doc.transact(() => {
-      docsMap.set(id, { id, content });
+      docsMap.set(id, { id, content, externalUpdatedAt: Date.now() });
       if (name && filesMap.has(id)) {
         const f = filesMap.get(id) as Record<string, unknown>;
         filesMap.set(id, { ...f, name });
@@ -1226,6 +1226,8 @@ async function invokeModelRaw(
     '--skip-git-repo-check',
     '--sandbox',
     'read-only',
+    '--config',
+    'approval_policy="never"',
     '--config',
     `model="${settings.model}"`,
     '--config',

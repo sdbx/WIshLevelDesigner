@@ -27,6 +27,7 @@ import { type ConnectionStatus, YjsWsClient } from '../lib/yjsClient';
 export const GLOBAL_CHAT_ID = '__global_team_chat__';
 
 interface WorkspaceContextValue extends WorkspaceSnapshot {
+  ydoc: Y.Doc | null;
   user: AuthUser;
   connectionStatus: ConnectionStatus;
   peers: PeerAwareness[];
@@ -314,6 +315,9 @@ function reconstructChats(doc: Y.Doc): {
       allowDbWrite: rec.allowDbWrite,
       allowWebSearch: rec.allowWebSearch,
       includePageContext: rec.includePageContext,
+      isRunning: rec.isRunning,
+      runningBy: rec.runningBy,
+      runningStartedAt: rec.runningStartedAt,
       messages: msgs,
     };
   });
@@ -331,6 +335,7 @@ export const WorkspaceProvider: React.FC<{
   children: React.ReactNode;
 }> = ({ user, token, children }) => {
   const clientRef = useRef<YjsWsClient | null>(null);
+  const [ydoc, setYdoc] = useState<Y.Doc | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('connecting');
   const [peers, setPeers] = useState<PeerAwareness[]>([]);
   const [globalChatMessages, setGlobalChatMessages] = useState<AiChatMessage[]>([]);
@@ -349,6 +354,7 @@ export const WorkspaceProvider: React.FC<{
   useEffect(() => {
     const client = new YjsWsClient(token, setConnectionStatus);
     clientRef.current = client;
+    setYdoc(client.doc);
 
     client.awareness.setLocalState({
       user: {
@@ -414,6 +420,7 @@ export const WorkspaceProvider: React.FC<{
       client.awareness.off('change', syncAwareness);
       client.destroy();
       clientRef.current = null;
+      setYdoc(null);
     };
   }, [token, user.userId, user.displayName, user.color]);
 
@@ -647,7 +654,9 @@ export const WorkspaceProvider: React.FC<{
     const doc = clientRef.current?.doc;
     if (!doc) return;
     doc.transact(() => {
-      doc.getMap<IdeaDocRecord>('ideaDocs').set(id, { id, content });
+      const m = doc.getMap<IdeaDocRecord>('ideaDocs');
+      const cur = m.get(id);
+      m.set(id, { ...(cur || {}), id, content });
     });
   }, []);
 
@@ -937,6 +946,7 @@ export const WorkspaceProvider: React.FC<{
   const value = useMemo<WorkspaceContextValue>(
     () => ({
       ...snapshot,
+      ydoc,
       user,
       connectionStatus,
       peers,
@@ -977,6 +987,7 @@ export const WorkspaceProvider: React.FC<{
     }),
     [
       snapshot,
+      ydoc,
       user,
       connectionStatus,
       peers,
