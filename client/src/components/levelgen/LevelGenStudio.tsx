@@ -182,7 +182,6 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   useEffect(() => {
     const anyRunning = generations.some((g) => g.status === 'running');
     if (!anyRunning) return;
-    setShowLogs(true);
     const pollTimer = window.setInterval(async () => {
       const [sess, gens] = await Promise.all([
         fetchSessions().catch(() => null),
@@ -777,19 +776,21 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                 )}
             </div>
 
-            <details className="rounded-xl border border-[#e5e7eb] p-3.5 bg-[#fafbfc]">
-              <summary className="text-xs font-bold text-[#374151] cursor-pointer select-none">
-                제작기 의도된 해법 펼치기
-              </summary>
-              <div className="mt-2.5 space-y-2 text-[13.5px] leading-[1.7] text-[#1f2328]">
-                <p className="font-medium">{activeCand.design.intendedSolution?.summary}</p>
-                <ol className="list-decimal pl-5 space-y-1">
-                  {(activeCand.design.intendedSolution?.steps || []).map((s, i) => (
-                    <li key={i}>{s}</li>
-                  ))}
-                </ol>
-              </div>
-            </details>
+            {!(Array.isArray(activeCand.design.objects) && activeCand.design.objects.length > 0) && (
+              <details className="rounded-xl border border-[#e5e7eb] p-3.5 bg-[#fafbfc]">
+                <summary className="text-xs font-bold text-[#374151] cursor-pointer select-none">
+                  제작기 의도된 해법 펼치기
+                </summary>
+                <div className="mt-2.5 space-y-2 text-[13.5px] leading-[1.7] text-[#1f2328]">
+                  <p className="font-medium">{activeCand.design.intendedSolution?.summary}</p>
+                  <ol className="list-decimal pl-5 space-y-1">
+                    {(activeCand.design.intendedSolution?.steps || []).map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ol>
+                </div>
+              </details>
+            )}
 
             {renderPaneComments('problem')}
           </div>
