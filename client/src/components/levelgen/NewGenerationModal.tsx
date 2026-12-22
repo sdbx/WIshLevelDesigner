@@ -13,6 +13,7 @@ import type {
   LlmProviderRecord,
   ModelOption,
   ProviderSlot,
+  SessionRecord,
 } from '../../types/levelgen';
 import { ModelSelect } from './ModelSelect';
 
@@ -49,18 +50,28 @@ export interface SourceGenStats {
 
 interface NewGenerationModalProps {
   open: boolean;
+  launchMode: 'new-session' | 'refine-next';
   nextNumber: number;
+  sessionId?: string;
+  defaultSessionName?: string;
+  survivorCount?: number;
+  discardedCount?: number;
   providers: LlmProviderRecord[];
   defaults: DefaultPrompts | null;
   sourceGen?: GenerationRecord | null;
   sourceStats?: SourceGenStats | null;
   onClose: () => void;
-  onStarted: (gen: GenerationRecord) => void;
+  onStarted: (res: { generation: GenerationRecord; session: SessionRecord }) => void;
 }
 
 export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   open,
+  launchMode,
   nextNumber,
+  sessionId,
+  defaultSessionName,
+  survivorCount = 0,
+  discardedCount = 0,
   providers,
   defaults,
   sourceGen,
@@ -71,7 +82,10 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   const { files } = useWorkspace();
   const ideaFiles = files.filter((f) => f.type === 'idea');
   const defaultProvId = providers[0]?.id || 'codex-default';
+  const isRefine = launchMode === 'refine-next' && Boolean(sourceGen);
 
+  const [sessionName, setSessionName] = useState('');
+  const [roundNote, setRoundNote] = useState('');
   const [targetCount, setTargetCount] = useState(10);
   const [concurrency, setConcurrency] = useState(3);
   const [designerPool, setDesignerPool] = useState<ProviderSlot[]>([{ providerId: defaultProvId, model: '' }]);
@@ -110,6 +124,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
       return [{ providerId: validProv(fbId), model: '' }];
     };
 
+    setSessionName(defaultSessionName || '');
+    setRoundNote('');
     setTargetCount(saved.targetCount ?? 10);
     setConcurrency(saved.concurrency ?? 3);
     setDesignerPool(normalizePool(saved.designerPool, sourceGen?.designerProviderId));
@@ -123,9 +139,15 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         ? saved.docIds.filter((id) => allIdeaIds.includes(id))
         : allIdeaIds
     );
-    setDesignerPrompt(sourceGen?.designerPrompt ?? defaults?.designerPrompt ?? '');
-    setSolverPrompt(sourceGen?.solverPrompt ?? defaults?.solverPrompt ?? '');
-    setCriticPrompt(sourceGen?.criticPrompt ?? defaults?.criticPrompt ?? '');
+    if (isRefine && sourceGen) {
+      setDesignerPrompt(sourceGen.designerPrompt);
+      setSolverPrompt(sourceGen.solverPrompt);
+      setCriticPrompt(sourceGen.criticPrompt);
+    } else {
+      setDesignerPrompt(defaults?.designerPrompt ?? '');
+      setSolverPrompt(defaults?.solverPrompt ?? '');
+      setCriticPrompt(defaults?.criticPrompt ?? '');
+    }
     setDesignerFeedback('');
     setSolverFeedback('');
     setCriticFeedback('');
@@ -135,7 +157,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
     setEvolveError('');
     setShowDiff(false);
     setError('');
-  }, [open, sourceGen, defaults, defaultProvId, providers]);
+  }, [open, launchMode, isRefine, sourceGen, defaults, defaultProvId, providers, defaultSessionName]);
 
   // Fetch live model presets for all providers once modal opens
   useEffect(() => {
@@ -230,8 +252,12 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
       const sLead = solverPool[0] || { providerId: defaultProvId, model: '' };
       const cLead = criticPool[0] || { providerId: defaultProvId, model: '' };
 
-      const gen = await startGenerationApi({
-        targetCount,
+      const result = await startGenerationApi({
+        sessionId: isRefine ? sessionId || sourceGen?.sessionId : undefined,
+        sessionName: isRefine ? undefined : sessionName.trim() || undefined,
+        mode: isRefine ? 'refine' : 'fresh',
+        roundNote: isRefine ? roundNote.trim() : undefined,
+        targetCount: isRefine ? survivorCount : targetCount,
         concurrency,
         designerPrompt,
         solverPrompt,
@@ -248,10 +274,10 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         solverPool,
         criticPool,
         docIds: selectedDocIds,
-        parentGenerationId: evolvedFromGenId || sourceGen?.id || null,
+        parentGenerationId: isRefine ? sourceGen?.id || null : evolvedFromGenId || null,
         evolutionNotes,
       });
-      onStarted(gen);
+      onStarted(result);
     } catch (err) {
       setError(err instanceof Error ? err.message : '세대 양산 시작 실패');
     } finally {
@@ -339,9 +365,9 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         <div className="px-5 py-3.5 border-b border-[#e5e7eb] flex items-center justify-between bg-[#f8f9fa]">
           <div className="flex items-center gap-2 font-bold text-sm text-[#1f2328]">
             <Sparkles className="w-4 h-4 text-purple-600" />
-            {sourceGen
-              ? `Gen ${nextNumber} 다음 세대 진화 & 양산`
-              : `새 세대 (Gen ${nextNumber}) 양산 설정`}
+            {isRefine && sourceGen
+              ? `Gen ${sourceGen.number} 생존 ${survivorCount}건 → Gen ${nextNumber} 개선 라운드`
+              : '새 세션 시작 (Gen 1 초안 생성)'}
           </div>
           <button
             type="button"
@@ -353,49 +379,90 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {/* 1. Count & Concurrency */}
-          <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl border border-[#e5e7eb] bg-[#fafbfc] text-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-[#1f2328]">생성 개수</span>
-              {[10, 30, 50, 100].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => setTargetCount(preset)}
-                  className={`px-2 py-0.5 rounded-full border text-[11px] cursor-pointer ${
-                    targetCount === preset
-                      ? 'bg-purple-600 text-white border-purple-600'
-                      : 'bg-white text-[#57606a] border-[#d0d7de] hover:bg-[#f3f4f6]'
-                  }`}
-                >
-                  {preset}개
-                </button>
-              ))}
+          {/* 1. Session Info / Refine Banner & Concurrency */}
+          {isRefine && sourceGen ? (
+            <div className="p-3.5 rounded-xl border border-emerald-300 bg-emerald-50/70 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-emerald-950">
+                  Gen {sourceGen.number}의 생존 후보 {survivorCount}건을 그대로 들고 개선해 Gen {nextNumber}을 만듭니다.
+                  {discardedCount > 0 && (
+                    <span className="ml-2 text-rose-700 font-semibold">
+                      (탈락 {discardedCount}건 제외됨)
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="font-bold text-[#1f2328]">동시 실행 수</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={8}
+                    value={concurrency}
+                    onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                    className="w-14 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
+                  />
+                </div>
+              </div>
               <input
-                type="number"
-                min={1}
-                max={200}
-                value={targetCount}
-                onChange={(e) => setTargetCount(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
-                className="w-16 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
+                type="text"
+                value={roundNote}
+                onChange={(e) => setRoundNote(e.target.value)}
+                placeholder="이번 개선 라운드 공통 지시 (선택 — 예: 각 후보의 단서를 더 눈에 띄게, 1단계 더 깊게 만들기)"
+                className="w-full px-3 py-2 border border-emerald-200 bg-white rounded-lg text-xs focus:outline-none focus:border-emerald-500"
               />
             </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl border border-[#e5e7eb] bg-[#fafbfc] text-xs">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-[#1f2328]">세션 이름</span>
+                <input
+                  type="text"
+                  value={sessionName}
+                  onChange={(e) => setSessionName(e.target.value)}
+                  placeholder="예: 저울/링크 실험 (비워두면 자동 번호)"
+                  className="w-56 px-2.5 py-1 border border-[#d0d7de] rounded bg-white"
+                />
+              </div>
 
-            <div className="flex items-center gap-2">
-              <span className="font-bold text-[#1f2328]">동시 실행 수</span>
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={concurrency}
-                onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
-                className="w-14 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
-              />
-              <span className="text-[10px] text-[#656d76]">
-                (여러 API/모델 추가 시 후보별로 번갈아 병렬 분산 실행)
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-[#1f2328]">초안 개수</span>
+                {[5, 10, 20, 30].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setTargetCount(preset)}
+                    className={`px-2 py-0.5 rounded-full border text-[11px] cursor-pointer ${
+                      targetCount === preset
+                        ? 'bg-purple-600 text-white border-purple-600'
+                        : 'bg-white text-[#57606a] border-[#d0d7de] hover:bg-[#f3f4f6]'
+                    }`}
+                  >
+                    {preset}개
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min={1}
+                  max={200}
+                  value={targetCount}
+                  onChange={(e) => setTargetCount(Math.max(1, Math.min(200, Number(e.target.value) || 1)))}
+                  className="w-16 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
+                />
+              </div>
+
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-[#1f2328]">동시 실행 수</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={8}
+                  value={concurrency}
+                  onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
+                  className="w-14 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* Multi-API Parallel Pools + Evolver */}
           <div className="grid grid-cols-1 lg:grid-cols-4 gap-2.5">
@@ -650,12 +717,18 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
           </button>
           <button
             type="button"
-            disabled={starting}
+            disabled={starting || (isRefine && survivorCount <= 0)}
             onClick={handleStart}
-            className="px-4 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            className={`px-4 py-1.5 rounded-lg disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+              isRefine ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-purple-600 hover:bg-purple-700'
+            }`}
           >
             <Rocket className="w-3.5 h-3.5" />
-            {starting ? '시작 중...' : `Gen ${nextNumber} 양산 시작 (${targetCount}개)`}
+            {starting
+              ? '시작 중...'
+              : isRefine
+                ? `Gen ${nextNumber} 개선 시작 (생존 ${survivorCount}건)`
+                : `새 세션 Gen 1 시작 (${targetCount}건)`}
           </button>
         </div>
       </div>

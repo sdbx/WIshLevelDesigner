@@ -116,6 +116,13 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS level_gen_sessions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_by TEXT NOT NULL DEFAULT 'member',
+    created_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS level_gen_comments (
     id TEXT PRIMARY KEY,
     candidate_id TEXT NOT NULL,
@@ -146,6 +153,8 @@ const LEGACY_GEN_COLUMNS: Array<[string, string]> = [
   ['solver_pool_json', "TEXT NOT NULL DEFAULT '[]'"],
   ['critic_pool_json', "TEXT NOT NULL DEFAULT '[]'"],
   ['doc_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['session_id', "TEXT NOT NULL DEFAULT ''"],
+  ['mode', "TEXT NOT NULL DEFAULT 'fresh'"],
 ];
 for (const [col, def] of LEGACY_GEN_COLUMNS) {
   try {
@@ -153,6 +162,34 @@ for (const [col, def] of LEGACY_GEN_COLUMNS) {
   } catch {
     // column already exists
   }
+}
+
+const LEGACY_CAND_COLUMNS: Array<[string, string]> = [
+  ['parent_candidate_id', 'TEXT'],
+  ['lineage_id', "TEXT NOT NULL DEFAULT ''"],
+  ['prev_score', 'REAL'],
+  ['change_note', "TEXT NOT NULL DEFAULT ''"],
+];
+for (const [col, def] of LEGACY_CAND_COLUMNS) {
+  try {
+    db.exec(`ALTER TABLE level_gen_candidates ADD COLUMN ${col} ${def}`);
+  } catch {
+    // column already exists
+  }
+}
+
+// Backfill legacy generations into a default session
+const orphanGenCount = db
+  .prepare("SELECT COUNT(*) AS cnt FROM level_gen_generations WHERE session_id = '' OR session_id IS NULL")
+  .get() as { cnt: number };
+if (orphanGenCount && orphanGenCount.cnt > 0) {
+  db.prepare(
+    `INSERT OR IGNORE INTO level_gen_sessions (id, name, created_by, created_at)
+     VALUES ('lgs-legacy', '기본 세션', 'system', ?)`
+  ).run(nowIso);
+  db.prepare(
+    "UPDATE level_gen_generations SET session_id = 'lgs-legacy' WHERE session_id = '' OR session_id IS NULL"
+  ).run();
 }
 
 const defaultInviteCode = (process.env.INVITE_CODE || 'WISHWALK-2026').trim();

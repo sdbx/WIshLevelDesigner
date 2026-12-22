@@ -42,8 +42,19 @@ export interface ProviderSlot {
   model: string;
 }
 
+export interface SessionRecord {
+  id: string;
+  name: string;
+  createdBy: string;
+  createdAt: string;
+  generationCount: number;
+  latestGenNumber: number;
+}
+
 export interface GenerationRecord {
   id: string;
+  sessionId: string;
+  mode: 'fresh' | 'refine';
   number: number;
   status: 'running' | 'completed' | 'stopped' | string;
   targetCount: number;
@@ -208,6 +219,10 @@ export interface CandidateRecord {
   hallOfFame: boolean;
   hallCategory: string;
   humanSummary: string;
+  parentCandidateId: string | null;
+  lineageId: string;
+  prevScore: number | null;
+  changeNote: string;
   exportedRoomId: string | null;
   exportedMapId: string | null;
   errorMessage: string | null;

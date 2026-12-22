@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowRight,
   CheckCircle2,
   Columns3,
   FlaskConical,
+  FolderOpen,
   Loader2,
   Map as MapIcon,
   Maximize2,
@@ -27,11 +29,13 @@ import {
   addCandidateCommentApi,
   deleteCandidateCommentApi,
   deleteGenerationApi,
+  deleteSessionApi,
   fetchCandidates,
   fetchGenerationLogs,
   fetchGenerations,
   fetchLevelGenDefaults,
   fetchProviders,
+  fetchSessions,
   stopGenerationApi,
   updateCandidateApi,
 } from '../../lib/levelgenApi';
@@ -42,6 +46,7 @@ import type {
   GenerationLogEntry,
   GenerationRecord,
   LlmProviderRecord,
+  SessionRecord,
 } from '../../types/levelgen';
 import { ExportCandidateModal } from './ExportCandidateModal';
 import { NewGenerationModal } from './NewGenerationModal';
@@ -57,6 +62,8 @@ type FilterMode = 'all' | 'passed' | 'hof' | 'accepted' | 'discarded';
 export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile }) => {
   const [providers, setProviders] = useState<LlmProviderRecord[]>([]);
   const [defaults, setDefaults] = useState<DefaultPrompts | null>(null);
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [generations, setGenerations] = useState<GenerationRecord[]>([]);
   const [selectedGenId, setSelectedGenId] = useState<string>('');
   const [candidates, setCandidates] = useState<CandidateRecord[]>([]);
@@ -75,6 +82,7 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
   const [showProviders, setShowProviders] = useState(false);
   const [showNewGen, setShowNewGen] = useState(false);
+  const [modalMode, setModalMode] = useState<'new-session' | 'refine-next'>('new-session');
   const [exportTarget, setExportTarget] = useState<CandidateRecord | null>(null);
 
   // Per-candidate editable summary/hof
@@ -104,15 +112,20 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
   const loadAll = useCallback(async () => {
     try {
-      const [provs, defs, gens] = await Promise.all([
+      const [provs, defs, sess, allGens] = await Promise.all([
         fetchProviders(),
         fetchLevelGenDefaults(),
+        fetchSessions(),
         fetchGenerations(),
       ]);
       setProviders(provs);
       setDefaults(defs);
-      setGenerations(gens);
-      setSelectedGenId((cur) => (cur && gens.some((g) => g.id === cur) ? cur : gens[0]?.id || ''));
+      setSessions(sess);
+      setGenerations(allGens);
+      setSelectedSessionId((cur) => {
+        if (cur && sess.some((s) => s.id === cur)) return cur;
+        return sess[0]?.id || '';
+      });
     } finally {
       setLoading(false);
     }
@@ -134,6 +147,20 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     void loadAll();
   }, [loadAll]);
 
+  const sessionGenerations = useMemo(() => {
+    if (!selectedSessionId) return generations;
+    return generations
+      .filter((g) => g.sessionId === selectedSessionId)
+      .sort((a, b) => b.number - a.number);
+  }, [generations, selectedSessionId]);
+
+  useEffect(() => {
+    if (selectedGenId && sessionGenerations.some((g) => g.id === selectedGenId)) {
+      return;
+    }
+    setSelectedGenId(sessionGenerations[0]?.id || '');
+  }, [sessionGenerations, selectedGenId]);
+
   useEffect(() => {
     if (selectedGenId) {
       void refreshCandidates(selectedGenId);
@@ -147,7 +174,8 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     }
   }, [selectedGenId, refreshCandidates]);
 
-  const activeGen = generations.find((g) => g.id === selectedGenId) || null;
+  const activeSession = sessions.find((s) => s.id === selectedSessionId) || null;
+  const activeGen = sessionGenerations.find((g) => g.id === selectedGenId) || null;
   const activeCand = candidates.find((c) => c.id === selectedCandId) || null;
 
   // Poll live progress & logs while any generation is running
@@ -156,7 +184,11 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     if (!anyRunning) return;
     setShowLogs(true);
     const pollTimer = window.setInterval(async () => {
-      const gens = await fetchGenerations().catch(() => null);
+      const [sess, gens] = await Promise.all([
+        fetchSessions().catch(() => null),
+        fetchGenerations().catch(() => null),
+      ]);
+      if (sess) setSessions(sess);
       if (gens) setGenerations(gens);
       if (selectedGenId) {
         const [list, nextLogs] = await Promise.all([
@@ -217,17 +249,47 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     let up = 0;
     let down = 0;
     let hof = 0;
+    let survivors = 0;
+    let discarded = 0;
     for (const c of candidates) {
       comments += c.comments.length;
       if (c.humanSummary.trim()) summaries++;
       if (c.hallOfFame) hof++;
+      if (c.status === 'done') {
+        if (c.decision === 'accepted') survivors++;
+        else discarded++;
+      }
       for (const cr of c.critic.critiques || []) {
         if (cr.vote === 'up') up++;
         if (cr.vote === 'down') down++;
       }
     }
-    return { comments, summaries, up, down, hof, topCats: allCategories.slice(0, 3) };
+    return {
+      comments,
+      summaries,
+      up,
+      down,
+      hof,
+      survivors,
+      discarded,
+      topCats: allCategories.slice(0, 3),
+    };
   }, [candidates, allCategories]);
+
+  const goToNextCandidate = () => {
+    if (!activeCand || filteredCandidates.length === 0) return;
+    const idx = filteredCandidates.findIndex((c) => c.id === activeCand.id);
+    const next = filteredCandidates[idx + 1] || filteredCandidates[0];
+    if (next) setSelectedCandId(next.id);
+  };
+
+  const handleDiscardAndNext = async () => {
+    if (!activeCand) return;
+    const idx = filteredCandidates.findIndex((c) => c.id === activeCand.id);
+    const next = filteredCandidates[idx + 1] || null;
+    await patchActiveCandidate({ decision: 'discarded' });
+    if (next) setSelectedCandId(next.id);
+  };
 
   const patchActiveCandidate = async (
     patch: Parameters<typeof updateCandidateApi>[1]
@@ -311,9 +373,28 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     if (!activeGen) return;
     if (!window.confirm(`Gen ${activeGen.number} 세대와 모든 후보·피드백을 삭제할까요?`)) return;
     await deleteGenerationApi(activeGen.id);
-    const gens = await fetchGenerations();
+    const [sess, gens] = await Promise.all([fetchSessions(), fetchGenerations()]);
+    setSessions(sess);
     setGenerations(gens);
-    setSelectedGenId(gens[0]?.id || '');
+    setSelectedGenId(gens.find((g) => g.sessionId === selectedSessionId)?.id || '');
+  };
+
+  const handleDeleteSession = async () => {
+    if (!activeSession) return;
+    if (
+      !window.confirm(
+        `[${activeSession.name}] 세션과 안의 모든 세대(${activeSession.generationCount}개)·후보·피드백을 삭제할까요?`
+      )
+    ) {
+      return;
+    }
+    await deleteSessionApi(activeSession.id);
+    const [sess, gens] = await Promise.all([fetchSessions(), fetchGenerations()]);
+    setSessions(sess);
+    setGenerations(gens);
+    const nextSessId = sess[0]?.id || '';
+    setSelectedSessionId(nextSessId);
+    setSelectedGenId(gens.find((g) => g.sessionId === nextSessId)?.id || '');
   };
 
   const toggleZoomPane = (pane: PaneKey) => {
@@ -770,7 +851,7 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     );
   };
 
-  const nextGenNumber = (generations.reduce((m, g) => Math.max(m, g.number), 0) || 0) + 1;
+  const nextGenNumber = (sessionGenerations.reduce((m, g) => Math.max(m, g.number), 0) || 0) + 1;
 
   if (loading) {
     return (
@@ -803,17 +884,52 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
             <span>양산 스튜디오</span>
           </div>
 
+          {/* Session Picker */}
+          <div className="flex items-center gap-1">
+            <FolderOpen className="w-3.5 h-3.5 text-[#64748b]" />
+            <select
+              value={selectedSessionId}
+              onChange={(e) => setSelectedSessionId(e.target.value)}
+              className="px-2 py-1 text-xs font-semibold border border-[#d0d7de] rounded-lg bg-[#f8fafc] max-w-[180px]"
+              title="세션 선택"
+            >
+              {sessions.length === 0 ? (
+                <option value="">(세션 없음)</option>
+              ) : (
+                sessions.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} ({s.generationCount}세대)
+                  </option>
+                ))
+              )}
+            </select>
+            {activeSession && (
+              <button
+                type="button"
+                onClick={handleDeleteSession}
+                className="p-1 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-500 cursor-pointer"
+                title="현재 세션 전체 삭제"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <span className="text-[#cbd5e1]">/</span>
+
+          {/* Generation (Step) Picker inside Session */}
           <select
             value={selectedGenId}
             onChange={(e) => setSelectedGenId(e.target.value)}
             className="px-2.5 py-1 text-xs font-semibold border border-[#d0d7de] rounded-lg bg-white"
+            title="세션 내 세대(스텝) 선택"
           >
-            {generations.length === 0 ? (
+            {sessionGenerations.length === 0 ? (
               <option value="">(세대 없음)</option>
             ) : (
-              generations.map((g) => (
+              sessionGenerations.map((g) => (
                 <option key={g.id} value={g.id}>
-                  Gen {g.number} · {g.completedCount}/{g.targetCount} ({g.status})
+                  Gen {g.number} ({g.mode === 'refine' ? '개선' : '초안'}) · {g.completedCount}/{g.targetCount}
                 </option>
               ))
             )}
@@ -922,21 +1038,31 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
           <button
             type="button"
-            onClick={() => setShowNewGen(true)}
-            className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+            onClick={() => {
+              setModalMode('new-session');
+              setShowNewGen(true);
+            }}
+            className="px-2.5 py-1.5 rounded-lg border border-purple-300 bg-purple-50 hover:bg-purple-100 text-purple-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
           >
-            {activeGen ? (
-              <>
-                <Sparkles className="w-3.5 h-3.5" />
-                다음 세대 / 진화
-              </>
-            ) : (
-              <>
-                <Plus className="w-3.5 h-3.5" />
-                새 세대
-              </>
-            )}
+            <Plus className="w-3.5 h-3.5" />
+            새 세션
           </button>
+
+          {activeGen && (
+            <button
+              type="button"
+              disabled={activeGen.status === 'running' || genStats.survivors === 0}
+              onClick={() => {
+                setModalMode('refine-next');
+                setShowNewGen(true);
+              }}
+              className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+              title="탈락시킨 후보를 제외한 생존 후보들을 피드백과 함께 다음 세대로 개선합니다"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              생존 {genStats.survivors}건 → Gen {nextGenNumber} 개선
+            </button>
+          )}
         </div>
       </div>
 
@@ -988,7 +1114,17 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
           <aside className="w-64 shrink-0 bg-white border-r border-[#d0d7de] flex flex-col min-h-0">
             <div className="p-3 border-b border-[#eaeef2] space-y-2 text-xs">
               <div className="flex items-center justify-between gap-1">
-                <span className="font-bold text-[#111827]">후보 ({filteredCandidates.length})</span>
+                <span className="font-bold text-[#111827]">
+                  후보 ({filteredCandidates.length})
+                  <span className="ml-1.5 text-[10px] font-medium text-emerald-700">
+                    생존 {genStats.survivors}
+                  </span>
+                  {genStats.discarded > 0 && (
+                    <span className="ml-1 text-[10px] font-medium text-rose-600">
+                      탈락 {genStats.discarded}
+                    </span>
+                  )}
+                </span>
                 <select
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as 'score' | 'idx')}
@@ -1100,7 +1236,9 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                                 )}s`
                               : c.status === 'failed'
                                 ? '실패'
-                                : `${c.score}점`}
+                                : c.prevScore !== null
+                                  ? `${c.prevScore}→${c.score}점`
+                                  : `${c.score}점`}
                           </span>
                         </div>
                       </div>
@@ -1175,6 +1313,23 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                       <span className="text-amber-800">새 세대를 시작해 다시 생성해주세요.</span>
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Change Note Banner for Refined Candidates */}
+              {activeCand.changeNote && activeCand.status === 'done' && (
+                <div className="px-3 pt-2.5 shrink-0">
+                  <div className="px-3.5 py-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-start gap-2 leading-relaxed">
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white font-mono text-[10px] font-bold shrink-0 mt-0.5">
+                      {activeCand.prevScore !== null
+                        ? `${activeCand.prevScore}→${activeCand.score}점`
+                        : '개선됨'}
+                    </span>
+                    <div className="min-w-0">
+                      <span className="font-bold mr-1">이번 라운드 수정 내역:</span>
+                      <span>{activeCand.changeNote}</span>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -1314,6 +1469,29 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                     <MapIcon className="w-3.5 h-3.5" />
                     {activeCand.exportedMapId ? '다시 제작' : '파일로 제작'}
                   </button>
+
+                  <div className="w-px h-5 bg-[#e5e7eb] mx-0.5 hidden sm:block" />
+
+                  <button
+                    type="button"
+                    disabled={savingCand || activeCand.decision === 'discarded'}
+                    onClick={handleDiscardAndNext}
+                    className="px-2.5 py-1.5 rounded-lg border border-rose-300 bg-rose-50 hover:bg-rose-100 disabled:opacity-40 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+                    title="근본적 문제가 있는 아이디어를 탈락시키고 다음 후보로 이동"
+                  >
+                    탈락 &amp; 다음
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={goToNextCandidate}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#d0d7de] bg-white hover:bg-[#f3f4f6] text-[#1f2328] text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    title="다음 후보 보기"
+                  >
+                    다음
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
                 </div>
 
                 {expandSummary && (
@@ -1403,16 +1581,28 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
       <NewGenerationModal
         open={showNewGen}
-        nextNumber={nextGenNumber}
+        launchMode={modalMode}
+        nextNumber={modalMode === 'refine-next' ? nextGenNumber : 1}
+        sessionId={modalMode === 'refine-next' ? selectedSessionId : undefined}
+        defaultSessionName={`세션 #${sessions.length + 1}`}
+        survivorCount={genStats.survivors}
+        discardedCount={genStats.discarded}
         providers={providers}
         defaults={defaults}
-        sourceGen={activeGen}
-        sourceStats={genStats}
+        sourceGen={modalMode === 'refine-next' ? activeGen : null}
+        sourceStats={modalMode === 'refine-next' ? genStats : null}
         onClose={() => setShowNewGen(false)}
-        onStarted={(gen) => {
+        onStarted={({ generation, session }) => {
           setShowNewGen(false);
-          setGenerations((prev) => [gen, ...prev]);
-          setSelectedGenId(gen.id);
+          setSessions((prev) => {
+            const exists = prev.some((s) => s.id === session.id);
+            return exists
+              ? prev.map((s) => (s.id === session.id ? session : s))
+              : [session, ...prev];
+          });
+          setSelectedSessionId(session.id);
+          setGenerations((prev) => [generation, ...prev]);
+          setSelectedGenId(generation.id);
         }}
       />
 

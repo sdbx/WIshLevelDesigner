@@ -7,11 +7,13 @@ import {
   addCandidateComment,
   deleteCandidateComment,
   deleteGeneration,
+  deleteSession,
   evolveGenerationPrompts,
   exportCandidateToWorkspace,
   getGenerationLogs,
   listCandidates,
   listGenerations,
+  listSessions,
   startGenerationBatch,
   stopGenerationBatch,
   updateCandidate,
@@ -120,15 +122,29 @@ levelGenRouter.get('/agy/models', requireAuth, async (_req: AuthenticatedRequest
   res.json({ models });
 });
 
+// Sessions
+levelGenRouter.get('/sessions', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+  res.json({ sessions: listSessions() });
+});
+
+levelGenRouter.delete('/sessions/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  res.json(deleteSession(String(req.params.id || '')));
+});
+
 // Generations
-levelGenRouter.get('/generations', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
-  res.json({ generations: listGenerations() });
+levelGenRouter.get('/generations', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  const sessionId = req.query?.sessionId ? String(req.query.sessionId) : undefined;
+  res.json({ generations: listGenerations(sessionId) });
 });
 
 levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   try {
     const createdBy = req.user?.displayName || req.user?.username || 'member';
-    const generation = startGenerationBatch({
+    const result = startGenerationBatch({
+      sessionId: req.body?.sessionId ? String(req.body.sessionId) : undefined,
+      sessionName: req.body?.sessionName ? String(req.body.sessionName) : undefined,
+      mode: req.body?.mode === 'refine' ? 'refine' : 'fresh',
+      roundNote: req.body?.roundNote ? String(req.body.roundNote) : '',
       targetCount: Number(req.body?.targetCount || 10),
       concurrency: Number(req.body?.concurrency || 2),
       designerPrompt: String(req.body?.designerPrompt || DEFAULT_DESIGNER_PROMPT),
@@ -150,7 +166,7 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
       evolutionNotes: String(req.body?.evolutionNotes || ''),
       createdBy,
     });
-    res.status(202).json({ generation });
+    res.status(202).json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '세대 양산 시작 실패' });
   }

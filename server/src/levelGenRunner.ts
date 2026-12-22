@@ -58,8 +58,26 @@ export interface ProviderSlot {
   model?: string;
 }
 
+interface SessionRow {
+  id: string;
+  name: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface SessionRecord {
+  id: string;
+  name: string;
+  createdBy: string;
+  createdAt: string;
+  generationCount: number;
+  latestGenNumber: number;
+}
+
 interface GenerationRow {
   id: string;
+  session_id?: string;
+  mode?: string;
   number: number;
   status: string;
   target_count: number;
@@ -105,6 +123,10 @@ interface CandidateRow {
   hall_of_fame: number;
   hall_category: string;
   human_summary: string;
+  parent_candidate_id?: string | null;
+  lineage_id?: string;
+  prev_score?: number | null;
+  change_note?: string;
   exported_room_id: string | null;
   exported_map_id: string | null;
   error_message: string | null;
@@ -191,13 +213,80 @@ export function clearStaleGenerations(): void {
   }
 }
 
-export function listGenerations() {
+export function listSessions(): SessionRecord[] {
   const rows = db
-    .prepare('SELECT * FROM level_gen_generations ORDER BY number DESC, created_at DESC')
-    .all() as unknown as GenerationRow[];
+    .prepare('SELECT * FROM level_gen_sessions ORDER BY created_at DESC')
+    .all() as unknown as SessionRow[];
+
+  const statRows = db
+    .prepare(
+      `SELECT session_id, COUNT(*) AS cnt, MAX(number) AS max_num
+       FROM level_gen_generations
+       GROUP BY session_id`
+    )
+    .all() as unknown as Array<{ session_id: string; cnt: number; max_num: number | null }>;
+  const statMap = new Map(statRows.map((s) => [s.session_id, s]));
+
+  return rows.map((r) => {
+    const st = statMap.get(r.id);
+    return {
+      id: r.id,
+      name: r.name,
+      createdBy: r.created_by,
+      createdAt: r.created_at,
+      generationCount: st?.cnt || 0,
+      latestGenNumber: st?.max_num || 0,
+    };
+  });
+}
+
+export function createSession(name: string, createdBy: string): SessionRecord {
+  const countRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM level_gen_sessions')
+    .get() as { cnt: number };
+  const id = `lgs-${uuidv4().slice(0, 8)}`;
+  const cleanName = (name || '').trim() || `세션 #${(countRow?.cnt || 0) + 1}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO level_gen_sessions (id, name, created_by, created_at)
+     VALUES (?, ?, ?, ?)`
+  ).run(id, cleanName, createdBy || 'member', now);
+  return {
+    id,
+    name: cleanName,
+    createdBy: createdBy || 'member',
+    createdAt: now,
+    generationCount: 0,
+    latestGenNumber: 0,
+  };
+}
+
+export function deleteSession(sessionId: string): { deleted: boolean } {
+  const genRows = db
+    .prepare('SELECT id FROM level_gen_generations WHERE session_id = ?')
+    .all(sessionId) as unknown as Array<{ id: string }>;
+  for (const g of genRows) {
+    deleteGeneration(g.id);
+  }
+  db.prepare('DELETE FROM level_gen_sessions WHERE id = ?').run(sessionId);
+  return { deleted: true };
+}
+
+export function listGenerations(sessionId?: string) {
+  const rows = sessionId
+    ? (db
+        .prepare(
+          'SELECT * FROM level_gen_generations WHERE session_id = ? ORDER BY number DESC, created_at DESC'
+        )
+        .all(sessionId) as unknown as GenerationRow[])
+    : (db
+        .prepare('SELECT * FROM level_gen_generations ORDER BY created_at DESC, number DESC')
+        .all() as unknown as GenerationRow[]);
 
   return rows.map((r) => ({
     id: r.id,
+    sessionId: r.session_id || '',
+    mode: r.mode === 'refine' ? ('refine' as const) : ('fresh' as const),
     number: r.number,
     status: activeGenerations.has(r.id) ? 'running' : r.status,
     targetCount: r.target_count,
@@ -267,6 +356,10 @@ export function listCandidates(generationId: string) {
     hallOfFame: Boolean(r.hall_of_fame),
     hallCategory: r.hall_category || '',
     humanSummary: r.human_summary || '',
+    parentCandidateId: r.parent_candidate_id || null,
+    lineageId: r.lineage_id || r.id,
+    prevScore: r.prev_score !== undefined && r.prev_score !== null ? Number(r.prev_score) : null,
+    changeNote: r.change_note || '',
     exportedRoomId: r.exported_room_id,
     exportedMapId: r.exported_map_id,
     errorMessage: r.error_message,
@@ -399,14 +492,15 @@ async function runSingleCandidatePipeline(
 
   db.prepare(
     `INSERT INTO level_gen_candidates
-     (id, generation_id, idx, status, title, concept, created_at, updated_at)
-     VALUES (?, ?, ?, 'running', ?, ?, ?, ?)`
+     (id, generation_id, idx, status, title, concept, lineage_id, created_at, updated_at)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?)`
   ).run(
     candId,
     gen.id,
     idx,
     `후보 #${idx} · [1/3] 제작기 실행 중...`,
     `프로바이더: ${slotLabel(designerSlot)}`,
+    candId,
     now,
     now
   );
@@ -680,7 +774,378 @@ async function runSingleCandidatePipeline(
   }
 }
 
+async function runRefineCandidatePipeline(
+  gen: GenerationRow,
+  parentCand: ReturnType<typeof listCandidates>[number],
+  slotCursor: number,
+  dbBrief: string,
+  roundNote: string,
+  signal: AbortSignal
+): Promise<void> {
+  const candId = `cand-${uuidv4().slice(0, 10)}`;
+  const idx = parentCand.idx;
+  const now = new Date().toISOString();
+  let currentStage = '1/3 개선 제작기';
+
+  const pickSlot = (poolJson: string | undefined, fbId: string, fbModel: string): ProviderSlot => {
+    const pool = safeParseJson<ProviderSlot[]>(poolJson || '[]', []).filter((s) => s?.providerId);
+    if (pool.length > 0) {
+      return pool[slotCursor % pool.length];
+    }
+    return { providerId: fbId, model: fbModel };
+  };
+
+  const designerSlot = pickSlot(gen.designer_pool_json, gen.designer_provider_id, gen.designer_model);
+  const solverSlot = pickSlot(gen.solver_pool_json, gen.solver_provider_id, gen.solver_model);
+  const criticSlot = pickSlot(gen.critic_pool_json, gen.critic_provider_id, gen.critic_model);
+  const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
+
+  db.prepare(
+    `INSERT INTO level_gen_candidates
+     (id, generation_id, idx, status, title, concept, parent_candidate_id, lineage_id, prev_score, change_note, created_at, updated_at)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?, ?, '', ?, ?)`
+  ).run(
+    candId,
+    gen.id,
+    idx,
+    `${parentCand.title} · [1/3] 개선 중...`,
+    `프로바이더: ${slotLabel(designerSlot)}`,
+    parentCand.id,
+    parentCand.lineageId || parentCand.id,
+    parentCand.score,
+    now,
+    now
+  );
+
+  try {
+    // Stage 1: Refinement Designer
+    const prevCritiques = Array.isArray(parentCand.critic.critiques)
+      ? (parentCand.critic.critiques as Array<Record<string, unknown>>)
+      : [];
+    const acceptedCritiques = prevCritiques
+      .filter((cr) => cr.vote !== 'down')
+      .map((cr) => {
+        const voteTag = cr.vote === 'up' ? '[사람 👍적절] ' : '';
+        const reply = String(cr.humanReply || '').trim();
+        return `- ${voteTag}[${cr.severity || 'minor'}/${cr.category || '일반'}] ${cr.title}: ${cr.detail}${reply ? ` (사람 답변: ${reply})` : ''}`;
+      });
+    const rejectedCritiques = prevCritiques
+      .filter((cr) => cr.vote === 'down')
+      .map((cr) => `- [사람 👎부적절 — 무시/반영금지] ${cr.title}: ${String(cr.humanReply || '')}`);
+    const humanComments = (parentCand.comments || []).map(
+      (cm) => `- [${cm.pane} 인라인] "${cm.quote.slice(0, 100)}" -> ${cm.comment}`
+    );
+
+    const designerSys = [
+      gen.designer_prompt,
+      '',
+      '당신은 지금 **기존 초안의 핵심 재미와 아이디어를 살리면서, 풀이기·평가기·사람 피드백으로 발견된 결함만 수술적으로 개선**하는 단계입니다.',
+      '- 최우선 순위는 **사람의 피드백**(종합 메모, 인라인 댓글, 👍/👎, 대댓글, 라운드 공통 지시)입니다.',
+      '- 사람이 👎(부적절) 표시한 비평은 무시하세요.',
+      '- 좋은 핵심 아이디어와 독창성은 버리지 말고 유지하면서, 막힌 단서·논리 허점·DB 정합성·지루한 부분을 구체적으로 개선하세요.',
+      '',
+      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+      JSON.stringify({
+        changeNote: '이전 버전 대비 핵심 변경점 요약 (1~3문장)',
+        title: '레벨/퍼즐 제목',
+        concept: '한 줄 핵심 컨셉',
+        narrative: '개선된 레벨디자인 전체 서술',
+        clues: ['핵심 단서 1', '단서 2'],
+        roomsSummary: [{ name: '구역/방 이름', role: '역할', description: '서술 요약' }],
+        usedExistingDb: {
+          items: ['기존 아이템 이름 또는 ID'],
+          attributes: ['기존 속성 이름 또는 ID'],
+          actions: ['기존 행위 이름 또는 ID'],
+          rooms: ['참고/연결 방 이름'],
+        },
+        proposedNewDb: {
+          items: [{ name: '신규 아이템명', value: 20, description: '설명' }],
+          attributes: [{ name: '신규 속성명', type: 'tag', description: '설명' }],
+          actions: [{ name: '신규 행위명', category: '퍼즐', description: '설명' }],
+          rooms: [{ name: '신규 방/구역명', description: '설명' }],
+        },
+        intendedSolution: {
+          summary: '의도된 해법 요약',
+          steps: ['1단계...', '2단계...'],
+        },
+      }),
+    ].join('\n');
+
+    const designerUser = [
+      dbBrief,
+      '',
+      `[이전 버전 설계 (점수: ${parentCand.score}점 / 1차 통과: ${parentCand.passedStage1 ? '통과' : '보류'})]`,
+      JSON.stringify(parentCand.design, null, 2),
+      '',
+      '[이전 버전 독립 풀이기 결과]',
+      JSON.stringify(
+        {
+          canSolveNaturally: parentCand.solver.canSolveNaturally,
+          naturalnessReason: parentCand.solver.naturalnessReason,
+          finalSolution: parentCand.solver.finalSolution,
+          frictionPoints: parentCand.solver.frictionPoints,
+        },
+        null,
+        2
+      ),
+      '',
+      '[이전 버전 평가기 총평]',
+      `요약: ${String(parentCand.critic.summary || '(없음)')}`,
+      `카테고리: ${(parentCand.categories || []).join(', ') || '(없음)'}`,
+      acceptedCritiques.length > 0 ? acceptedCritiques.join('\n') : '(개별 비평 없음)',
+      rejectedCritiques.length > 0 ? `\n[무시할 부적절 비평]\n${rejectedCritiques.join('\n')}` : '',
+      '',
+      '[사람 피드백 — 최우선 반영]',
+      roundNote.trim() ? `- 이번 라운드 공통 지시: ${roundNote.trim()}` : '',
+      parentCand.humanSummary.trim()
+        ? `- 종합 피드백: ${parentCand.humanSummary.trim()}`
+        : '- 종합 피드백: (없음)',
+      humanComments.length > 0 ? humanComments.join('\n') : '- 인라인 댓글: (없음)',
+      '',
+      '위 피드백을 반영해 개선된 레벨디자인 JSON을 작성하세요. `changeNote`에 무엇을 왜 고쳤는지 요약하세요.',
+    ]
+      .filter((line) => line !== '')
+      .join('\n');
+
+    appendGenLog(
+      gen.id,
+      'info',
+      `개선 제작기 호출 시작 (이전 ${parentCand.score}점) — ${slotLabel(designerSlot)}`,
+      idx,
+      '1/3 개선 제작기'
+    );
+    const designerRaw = await callProviderLlm({
+      providerId: designerSlot.providerId,
+      modelOverride: designerSlot.model || undefined,
+      temperature: 0.75,
+      systemPrompt: designerSys,
+      userPrompt: designerUser,
+      signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 개선 제작기'),
+    });
+    const designObj: Record<string, unknown> = extractJsonObject(designerRaw) || {
+      title: parentCand.title,
+      concept: designerRaw.slice(0, 120),
+      narrative: designerRaw,
+      clues: [],
+      roomsSummary: [],
+      usedExistingDb: { items: [], attributes: [], actions: [], rooms: [] },
+      proposedNewDb: { items: [], attributes: [], actions: [], rooms: [] },
+      intendedSolution: { summary: '(파싱 실패)', steps: [] },
+      changeNote: '응답 JSON 파싱 실패',
+    };
+    const changeNote = String(designObj.changeNote || '').trim();
+    designObj._meta = {
+      designer: slotLabel(designerSlot),
+      solver: slotLabel(solverSlot),
+      critic: slotLabel(criticSlot),
+    };
+
+    currentStage = '2/3 풀이기';
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET title = ?, concept = ?, design_json = ?, change_note = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      String(designObj.title || parentCand.title),
+      `[2/3 풀이기 실행 중] ${String(designObj.concept || '')}`,
+      JSON.stringify(designObj),
+      changeNote,
+      new Date().toISOString(),
+      candId
+    );
+
+    // Stage 2: Blind Solver
+    const problemWithoutSolution = {
+      title: designObj.title,
+      concept: designObj.concept,
+      narrative: designObj.narrative || designObj.roomDescription || '',
+      clues: designObj.clues || [],
+      roomsSummary: designObj.roomsSummary || [],
+      availableExistingDb: designObj.usedExistingDb || {},
+      availableNewObjects: designObj.proposedNewDb || {},
+    };
+
+    const solverSys = [
+      gen.solver_prompt,
+      '',
+      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+      JSON.stringify({
+        canSolveNaturally: true,
+        naturalnessReason: '자연스럽게 풀 수 있는지/왜 어색한지 근거',
+        steps: [
+          {
+            stepNumber: 1,
+            observedCue: '방에서 본 단서',
+            thoughtProcess: '플레이어가 한 생각/가설',
+            actionTaken: '취한 행동',
+            result: '행동의 결과',
+          },
+        ],
+        finalSolution: '최종 도출한 풀이',
+        frictionPoints: ['막히거나 어색했던 지점'],
+      }),
+    ].join('\n');
+
+    const solverUser = [
+      dbBrief,
+      '',
+      '[검증할 문제 상황 (의도된 해법은 숨겨져 있음)]',
+      JSON.stringify(problemWithoutSolution, null, 2),
+    ].join('\n');
+
+    appendGenLog(gen.id, 'info', `독립 풀이기(Solver) 호출 시작 — ${slotLabel(solverSlot)}`, idx, '2/3 풀이기');
+    const solverRaw = await callProviderLlm({
+      providerId: solverSlot.providerId,
+      modelOverride: solverSlot.model || undefined,
+      temperature: 0.35,
+      systemPrompt: solverSys,
+      userPrompt: solverUser,
+      signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 풀이기'),
+    });
+    const solverObj = extractJsonObject(solverRaw) || {
+      canSolveNaturally: false,
+      naturalnessReason: '풀이기 JSON 파싱 실패',
+      steps: [],
+      finalSolution: solverRaw,
+      frictionPoints: ['응답 형식이 JSON이 아닙니다.'],
+    };
+
+    currentStage = '3/3 평가기';
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET concept = ?, solver_json = ?, passed_stage1 = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      `[3/3 평가기 실행 중] ${String(designObj.concept || '')}`,
+      JSON.stringify(solverObj),
+      Boolean(solverObj.canSolveNaturally) ? 1 : 0,
+      new Date().toISOString(),
+      candId
+    );
+
+    // Stage 3: Critic
+    const criticSys = [
+      gen.critic_prompt,
+      '',
+      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+      JSON.stringify({
+        score: 72,
+        summary: '전체 평가 요약 (2~3문장)',
+        categories: ['1차원적 풀이', '단서 부족'],
+        critiques: [
+          {
+            id: 'c1',
+            category: '사고 깊이',
+            severity: 'major',
+            title: '짧은 문제 제목',
+            detail: '문제 설명과 개선 방향',
+          },
+        ],
+      }),
+    ].join('\n');
+
+    const criticUser = [
+      '[레벨디자인 전체 (의도된 해법 포함)]',
+      JSON.stringify(designObj, null, 2),
+      '',
+      '[독립 풀이기 사고 과정 및 결과]',
+      JSON.stringify(solverObj, null, 2),
+    ].join('\n');
+
+    appendGenLog(gen.id, 'info', `평가기(Critic) 호출 시작 — ${slotLabel(criticSlot)}`, idx, '3/3 평가기');
+    const criticRaw = await callProviderLlm({
+      providerId: criticSlot.providerId,
+      modelOverride: criticSlot.model || undefined,
+      temperature: 0.4,
+      systemPrompt: criticSys,
+      userPrompt: criticUser,
+      signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '3/3 평가기'),
+    });
+    const criticObj = extractJsonObject(criticRaw) || {
+      score: 50,
+      summary: criticRaw.slice(0, 300),
+      categories: ['파싱 확인 필요'],
+      critiques: [],
+    };
+    const rawCritiques = Array.isArray(criticObj.critiques) ? criticObj.critiques : [];
+    criticObj.critiques = rawCritiques.map((c, ci) => {
+      const rec = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
+      return {
+        id: String(rec.id || `c${ci + 1}`),
+        category: String(rec.category || '일반'),
+        severity: String(rec.severity || 'minor'),
+        title: String(rec.title || `피드백 #${ci + 1}`),
+        detail: String(rec.detail || ''),
+        vote: null as 'up' | 'down' | null,
+        humanReply: '',
+      };
+    });
+
+    const score = Math.max(0, Math.min(100, Number(criticObj.score) || 0));
+    const passed = Boolean(solverObj.canSolveNaturally) ? 1 : 0;
+    const categories = Array.isArray(criticObj.categories)
+      ? criticObj.categories.map((x) => String(x)).filter(Boolean)
+      : [];
+
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET status = 'done',
+           title = ?,
+           concept = ?,
+           design_json = ?,
+           solver_json = ?,
+           critic_json = ?,
+           score = ?,
+           passed_stage1 = ?,
+           categories_json = ?,
+           change_note = ?,
+           error_message = NULL,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      String(designObj.title || parentCand.title),
+      String(designObj.concept || ''),
+      JSON.stringify(designObj),
+      JSON.stringify(solverObj),
+      JSON.stringify(criticObj),
+      score,
+      passed,
+      JSON.stringify(categories),
+      changeNote,
+      new Date().toISOString(),
+      candId
+    );
+    appendGenLog(
+      gen.id,
+      'info',
+      `개선 완료 (${parentCand.score}점 → ${score}점, ${passed ? '1차 통과' : '1차 보류'})`,
+      idx,
+      '완료'
+    );
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    appendGenLog(gen.id, 'error', errMsg, idx, currentStage);
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET status = 'failed',
+           title = ?,
+           error_message = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(`후보 #${idx} (${currentStage} 실패)`, `[${currentStage} 오류] ${errMsg}`, new Date().toISOString(), candId);
+  } finally {
+    refreshGenerationCounters(gen.id);
+  }
+}
+
 export function startGenerationBatch(params: {
+  sessionId?: string;
+  sessionName?: string;
+  mode?: 'fresh' | 'refine';
+  roundNote?: string;
   targetCount: number;
   concurrency: number;
   designerPrompt: string;
@@ -702,12 +1167,50 @@ export function startGenerationBatch(params: {
   evolutionNotes?: string;
   createdBy: string;
 }) {
+  const mode: 'fresh' | 'refine' = params.mode === 'refine' ? 'refine' : 'fresh';
+  const parentGenId = params.parentGenerationId || null;
+
+  let sessionId = (params.sessionId || '').trim();
+  let session: SessionRecord | undefined;
+  if (!sessionId && parentGenId) {
+    const parentRow = db
+      .prepare('SELECT session_id FROM level_gen_generations WHERE id = ?')
+      .get(parentGenId) as { session_id?: string } | undefined;
+    if (parentRow?.session_id) sessionId = parentRow.session_id;
+  }
+  if (!sessionId) {
+    session = createSession(params.sessionName || '', params.createdBy || 'member');
+    sessionId = session.id;
+  } else {
+    session = listSessions().find((s) => s.id === sessionId);
+    if (!session) {
+      session = createSession(params.sessionName || '', params.createdBy || 'member');
+      sessionId = session.id;
+    }
+  }
+
+  let survivors: ReturnType<typeof listCandidates> = [];
+  if (mode === 'refine') {
+    if (!parentGenId) {
+      throw new Error('개선할 이전 세대가 지정되지 않았습니다.');
+    }
+    survivors = listCandidates(parentGenId)
+      .filter((c) => c.status === 'done' && c.decision === 'accepted')
+      .sort((a, b) => a.idx - b.idx);
+    if (survivors.length === 0) {
+      throw new Error('개선할 생존 후보가 없습니다. (탈락/폐기된 후보는 제외됩니다)');
+    }
+  }
+
   const maxRow = db
-    .prepare('SELECT MAX(number) AS max_num FROM level_gen_generations')
-    .get() as { max_num: number | null };
+    .prepare('SELECT MAX(number) AS max_num FROM level_gen_generations WHERE session_id = ?')
+    .get(sessionId) as { max_num: number | null };
   const nextNumber = (maxRow?.max_num || 0) + 1;
   const genId = `gen-${uuidv4().slice(0, 8)}`;
-  const targetCount = Math.max(1, Math.min(200, Math.floor(params.targetCount || 10)));
+  const targetCount =
+    mode === 'refine'
+      ? survivors.length
+      : Math.max(1, Math.min(200, Math.floor(params.targetCount || 10)));
   const concurrency = Math.max(1, Math.min(8, Math.floor(params.concurrency || 2)));
   const now = new Date().toISOString();
 
@@ -721,7 +1224,7 @@ export function startGenerationBatch(params: {
 
   db.prepare(
     `INSERT INTO level_gen_generations (
-      id, number, status, target_count, completed_count, passed_count, failed_count, concurrency,
+      id, session_id, mode, number, status, target_count, completed_count, passed_count, failed_count, concurrency,
       designer_prompt, solver_prompt, critic_prompt,
       designer_provider_id, designer_model,
       solver_provider_id, solver_model,
@@ -729,9 +1232,11 @@ export function startGenerationBatch(params: {
       evolver_provider_id, evolver_model,
       designer_pool_json, solver_pool_json, critic_pool_json, doc_ids_json,
       parent_generation_id, evolution_notes, created_by, created_at
-    ) VALUES (?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     genId,
+    sessionId,
+    mode,
     nextNumber,
     targetCount,
     concurrency,
@@ -750,7 +1255,7 @@ export function startGenerationBatch(params: {
     JSON.stringify(sPool),
     JSON.stringify(cPool),
     JSON.stringify(docIds),
-    params.parentGenerationId || null,
+    parentGenId,
     (params.evolutionNotes || '').trim(),
     params.createdBy || 'member',
     now
@@ -763,19 +1268,33 @@ export function startGenerationBatch(params: {
   const ac = new AbortController();
   activeGenerations.set(genId, ac);
   const dbBrief = buildWorkspaceDbBrief(docIds);
+  const roundNote = (params.roundNote || '').trim();
   appendGenLog(
     genId,
     'info',
-    `Gen ${nextNumber} 배치 시작 (총 ${targetCount}건, 동시 실행 ${concurrency}, 참고 문서 ${docIds.length}건, 제작기 풀 ${Math.max(1, dPool.length)}개)`
+    mode === 'refine'
+      ? `[${session.name}] Gen ${nextNumber} 개선 라운드 시작 (생존 ${targetCount}건, 동시 실행 ${concurrency})`
+      : `[${session.name}] Gen ${nextNumber} 초안 배치 시작 (총 ${targetCount}건, 동시 실행 ${concurrency}, 참고 문서 ${docIds.length}건)`
   );
 
   void (async () => {
-    let cursor = 1;
+    let cursor = 0;
     const worker = async () => {
       while (!ac.signal.aborted) {
-        const currentIdx = cursor++;
-        if (currentIdx > targetCount) break;
-        await runSingleCandidatePipeline(genRow, currentIdx, dbBrief, ac.signal);
+        const currentPos = cursor++;
+        if (currentPos >= targetCount) break;
+        if (mode === 'refine') {
+          await runRefineCandidatePipeline(
+            genRow,
+            survivors[currentPos],
+            currentPos,
+            dbBrief,
+            roundNote,
+            ac.signal
+          );
+        } else {
+          await runSingleCandidatePipeline(genRow, currentPos + 1, dbBrief, ac.signal);
+        }
       }
     };
 
@@ -798,7 +1317,11 @@ export function startGenerationBatch(params: {
     }
   })();
 
-  return listGenerations().find((g) => g.id === genId)!;
+  const generation = listGenerations().find((g) => g.id === genId)!;
+  return {
+    generation,
+    session: listSessions().find((s) => s.id === sessionId) || session,
+  };
 }
 
 export function stopGenerationBatch(genId: string): { stopped: boolean } {

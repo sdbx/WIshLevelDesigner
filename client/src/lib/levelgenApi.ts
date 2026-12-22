@@ -13,6 +13,7 @@ import type {
   ModelOption,
   ProviderKind,
   ProviderSlot,
+  SessionRecord,
 } from '../types/levelgen';
 
 async function lgFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -97,10 +98,28 @@ export const fetchProviderModelsApi = async (providerId: string) =>
     )
   ).models;
 
-export const fetchGenerations = async () =>
-  (await lgFetch<{ generations: GenerationRecord[] }>('/api/levelgen/generations')).generations;
+export const fetchSessions = async () =>
+  (await lgFetch<{ sessions: SessionRecord[] }>('/api/levelgen/sessions')).sessions;
+
+export const deleteSessionApi = (id: string) =>
+  lgFetch<{ deleted: boolean }>(`/api/levelgen/sessions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+
+export const fetchGenerations = async (sessionId?: string) =>
+  (
+    await lgFetch<{ generations: GenerationRecord[] }>(
+      sessionId
+        ? `/api/levelgen/generations?sessionId=${encodeURIComponent(sessionId)}`
+        : '/api/levelgen/generations'
+    )
+  ).generations;
 
 export const startGenerationApi = async (params: {
+  sessionId?: string;
+  sessionName?: string;
+  mode?: 'fresh' | 'refine';
+  roundNote?: string;
   targetCount: number;
   concurrency: number;
   designerPrompt: string;
@@ -121,12 +140,13 @@ export const startGenerationApi = async (params: {
   parentGenerationId?: string | null;
   evolutionNotes?: string;
 }) =>
-  (
-    await lgFetch<{ generation: GenerationRecord }>('/api/levelgen/generations', {
+  await lgFetch<{ generation: GenerationRecord; session: SessionRecord }>(
+    '/api/levelgen/generations',
+    {
       method: 'POST',
       body: JSON.stringify(params),
-    })
-  ).generation;
+    }
+  );
 
 export const stopGenerationApi = (id: string) =>
   lgFetch<{ stopped: boolean }>(`/api/levelgen/generations/${encodeURIComponent(id)}/stop`, {
