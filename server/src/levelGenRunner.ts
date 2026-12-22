@@ -253,12 +253,21 @@ async function runSingleCandidatePipeline(
 ): Promise<void> {
   const candId = `cand-${uuidv4().slice(0, 10)}`;
   const now = new Date().toISOString();
+  let currentStage = '1/3 제작기';
 
   db.prepare(
     `INSERT INTO level_gen_candidates
-     (id, generation_id, idx, status, title, created_at, updated_at)
-     VALUES (?, ?, ?, 'running', ?, ?, ?)`
-  ).run(candId, gen.id, idx, `후보 #${idx} 생성 중...`, now, now);
+     (id, generation_id, idx, status, title, concept, created_at, updated_at)
+     VALUES (?, ?, ?, 'running', ?, ?, ?, ?)`
+  ).run(
+    candId,
+    gen.id,
+    idx,
+    `후보 #${idx} · [1/3] 제작기 실행 중...`,
+    `프로바이더: ${gen.designer_provider_id}${gen.designer_model ? ` (${gen.designer_model})` : ''}`,
+    now,
+    now
+  );
 
   try {
     // Stage 1: Designer (Prose / Narrative based)
@@ -316,6 +325,23 @@ async function runSingleCandidatePipeline(
       intendedSolution: { summary: '(파싱 실패)', steps: [] },
     };
 
+    // Persist Stage 1 immediately so Pane 1 is visible while Solver runs
+    currentStage = '2/3 풀이기';
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET title = ?,
+           concept = ?,
+           design_json = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      String(designObj.title || `후보 #${idx}`),
+      `[2/3 풀이기 실행 중] ${String(designObj.concept || '')}`,
+      JSON.stringify(designObj),
+      new Date().toISOString(),
+      candId
+    );
+
     // Stage 2: Independent Solver (WITHOUT intendedSolution!)
     const problemWithoutSolution = {
       title: designObj.title,
@@ -369,6 +395,23 @@ async function runSingleCandidatePipeline(
       finalSolution: solverRaw,
       frictionPoints: ['응답 형식이 JSON이 아닙니다.'],
     };
+
+    // Persist Stage 2 immediately so Pane 2 is visible while Critic runs
+    currentStage = '3/3 평가기';
+    db.prepare(
+      `UPDATE level_gen_candidates
+       SET concept = ?,
+           solver_json = ?,
+           passed_stage1 = ?,
+           updated_at = ?
+       WHERE id = ?`
+    ).run(
+      `[3/3 평가기 실행 중] ${String(designObj.concept || '')}`,
+      JSON.stringify(solverObj),
+      Boolean(solverObj.canSolveNaturally) ? 1 : 0,
+      new Date().toISOString(),
+      candId
+    );
 
     // Stage 3: Critic
     const criticSys = [
@@ -469,7 +512,7 @@ async function runSingleCandidatePipeline(
            error_message = ?,
            updated_at = ?
        WHERE id = ?`
-    ).run(`후보 #${idx} (실패)`, errMsg, new Date().toISOString(), candId);
+    ).run(`후보 #${idx} (${currentStage} 실패)`, `[${currentStage} 오류] ${errMsg}`, new Date().toISOString(), candId);
   } finally {
     refreshGenerationCounters(gen.id);
   }

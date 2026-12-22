@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CheckCircle2,
   FlaskConical,
+  Loader2,
   Map as MapIcon,
   MessageSquarePlus,
   Plus,
@@ -93,6 +94,7 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   const [nextGenConcurrency, setNextGenConcurrency] = useState(2);
   const [evolving, setEvolving] = useState(false);
   const [evolveError, setEvolveError] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   const loadAll = useCallback(async () => {
     try {
@@ -138,19 +140,23 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   const activeGen = generations.find((g) => g.id === selectedGenId) || null;
   const activeCand = candidates.find((c) => c.id === selectedCandId) || null;
 
-  // Poll live progress while active generation is running
+  // Poll live progress while any generation is running
   useEffect(() => {
     const anyRunning = generations.some((g) => g.status === 'running');
     if (!anyRunning) return;
-    const timer = window.setInterval(async () => {
+    const pollTimer = window.setInterval(async () => {
       const gens = await fetchGenerations().catch(() => null);
       if (gens) setGenerations(gens);
       if (selectedGenId) {
         const list = await fetchCandidates(selectedGenId).catch(() => null);
         if (list) setCandidates(list);
       }
-    }, 2500);
-    return () => clearInterval(timer);
+    }, 1500);
+    const tickTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => {
+      clearInterval(pollTimer);
+      clearInterval(tickTimer);
+    };
   }, [generations, selectedGenId]);
 
   useEffect(() => {
@@ -550,6 +556,7 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                   <button
                     key={c.id}
                     type="button"
+                    title={c.status === 'failed' ? c.errorMessage || '실패' : undefined}
                     onClick={() => setSelectedCandId(c.id)}
                     className={`w-full p-2.5 text-left transition-colors cursor-pointer ${
                       selected
@@ -585,7 +592,16 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                           }`}
                         >
                           {c.status === 'running'
-                            ? '생성 중'
+                            ? `${
+                                c.concept?.includes('3/3')
+                                  ? '3/3'
+                                  : c.concept?.includes('2/3')
+                                    ? '2/3'
+                                    : '1/3'
+                              } · ${Math.max(
+                                0,
+                                Math.floor((nowMs - new Date(c.createdAt).getTime()) / 1000)
+                              )}s`
                             : c.status === 'failed'
                               ? '실패'
                               : `${c.score}점`}
@@ -638,6 +654,32 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
             </div>
           ) : (
             <>
+              {activeCand.status === 'running' && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Loader2 className="w-4 h-4 text-purple-600 animate-spin shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">
+                        {activeCand.concept?.startsWith('[')
+                          ? activeCand.concept
+                          : activeCand.title || '생성 중...'}
+                      </div>
+                      <div className="text-[11px] text-purple-700">
+                        완료된 단계는 아래 3단 패널에 즉시 표시됩니다.
+                        {activeGen && (
+                          <span className="ml-2 font-mono text-[10px] text-purple-600">
+                            (제작: {activeGen.designerProviderId} / 풀이: {activeGen.solverProviderId} / 평가: {activeGen.criticProviderId})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-white border border-purple-200 font-mono text-[11px] font-bold text-purple-800 shrink-0">
+                    경과 {Math.max(0, Math.floor((nowMs - new Date(activeCand.createdAt).getTime()) / 1000))}초
+                  </span>
+                </div>
+              )}
+
               {/* 3-Column Parallel Review Area */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-3 min-h-[380px]">
                 {/* Pane 1: Problem (Level Design Narrative) */}
