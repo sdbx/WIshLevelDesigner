@@ -46,70 +46,6 @@ interface LevelGenStudioProps {
 type PaneKey = 'problem' | 'solver' | 'critic';
 type FilterMode = 'all' | 'passed' | 'hof' | 'accepted' | 'discarded';
 
-const MiniGrid11: React.FC<{
-  doors: Array<{ label?: string; side?: string; gridX?: number; gridY?: number }>;
-  notes: Array<{ gridX?: number; gridY?: number; label?: string; detail?: string }>;
-}> = ({ doors, notes }) => {
-  const doorMap = new Map<string, string>();
-  for (const d of doors) {
-    const x = Math.max(0, Math.min(10, Math.round(Number(d.gridX ?? 5))));
-    const y = Math.max(0, Math.min(10, Math.round(Number(d.gridY ?? 0))));
-    doorMap.set(`${x},${y}`, d.label || '문');
-  }
-  const noteMap = new Map<string, string>();
-  for (const n of notes) {
-    const x = Math.max(0, Math.min(10, Math.round(Number(n.gridX ?? 5))));
-    const y = Math.max(0, Math.min(10, Math.round(Number(n.gridY ?? 5))));
-    noteMap.set(`${x},${y}`, `${n.label || '메모'}: ${n.detail || ''}`);
-  }
-
-  const cells: React.ReactNode[] = [];
-  for (let y = 0; y < 11; y++) {
-    for (let x = 0; x < 11; x++) {
-      const k = `${x},${y}`;
-      const door = doorMap.get(k);
-      const note = noteMap.get(k);
-      const isEdge = x === 0 || x === 10 || y === 0 || y === 10;
-      cells.push(
-        <div
-          key={k}
-          title={door ? `[문] ${door} (${x},${y})` : note ? `[배치] ${note} (${x},${y})` : `(${x},${y})`}
-          className={`aspect-square border border-[#e5e7eb] text-[8px] flex items-center justify-center font-bold select-none ${
-            door
-              ? 'bg-emerald-500 text-white'
-              : note
-                ? 'bg-amber-300 text-amber-950'
-                : isEdge
-                  ? 'bg-[#f1f5f9]'
-                  : 'bg-white'
-          }`}
-        >
-          {door ? '문' : note ? '•' : ''}
-        </div>
-      );
-    }
-  }
-
-  return (
-    <div className="space-y-1">
-      <div className="text-[10px] font-semibold text-[#57606a] flex items-center justify-between">
-        <span>11×11 방 그리드 미리보기</span>
-        <span className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-2 bg-emerald-500 rounded-xs inline-block" /> 문
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <span className="w-2 h-2 bg-amber-300 rounded-xs inline-block" /> 장치/단서
-          </span>
-        </span>
-      </div>
-      <div className="grid grid-cols-11 w-full max-w-[230px] border border-[#cbd5e1] rounded overflow-hidden">
-        {cells}
-      </div>
-    </div>
-  );
-};
-
 export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile }) => {
   const [providers, setProviders] = useState<LlmProviderRecord[]>([]);
   const [defaults, setDefaults] = useState<DefaultPrompts | null>(null);
@@ -704,13 +640,13 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
             <>
               {/* 3-Column Parallel Review Area */}
               <div className="grid grid-cols-1 xl:grid-cols-3 gap-3 min-h-[380px]">
-                {/* Pane 1: Problem (Level Design) */}
+                {/* Pane 1: Problem (Level Design Narrative) */}
                 <section
                   onMouseUp={() => handlePaneMouseUp('problem')}
                   className="bg-white rounded-xl border border-[#d0d7de] flex flex-col overflow-hidden"
                 >
                   <div className="px-3 py-2 bg-blue-50/70 border-b border-blue-200 font-bold text-xs text-blue-950 flex items-center justify-between shrink-0">
-                    <span>1. 문제 (레벨디자인)</span>
+                    <span>1. 문제 (레벨디자인 서술)</span>
                     <span className="text-[10px] font-normal text-blue-700">드래그 → 댓글</span>
                   </div>
                   <div className="p-3 space-y-3 text-xs overflow-y-auto flex-1 max-h-[52vh]">
@@ -719,20 +655,32 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                       <p className="text-[#57606a] mt-0.5">{activeCand.concept}</p>
                     </div>
                     <div className="p-2.5 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] whitespace-pre-wrap leading-relaxed text-[#1f2328]">
-                      {activeCand.design.roomDescription}
+                      {activeCand.design.narrative || activeCand.design.roomDescription}
                     </div>
 
-                    <MiniGrid11
-                      doors={activeCand.design.doors || []}
-                      notes={activeCand.design.gridNotes || []}
-                    />
-
-                    {(activeCand.design.gridNotes || []).length > 0 && (
+                    {(activeCand.design.clues || []).length > 0 && (
                       <div className="space-y-1">
-                        <div className="text-[10px] font-bold text-[#57606a]">그리드 요소 상세</div>
-                        {(activeCand.design.gridNotes || []).map((n, i) => (
-                          <div key={i} className="text-[11px] bg-[#fffbeb] border border-amber-200 rounded px-2 py-1">
-                            <strong>({n.gridX},{n.gridY}) {n.label}</strong>: {n.detail}
+                        <div className="text-[10px] font-bold text-[#57606a]">관찰 가능한 단서</div>
+                        <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#1f2328]">
+                          {(activeCand.design.clues || []).map((clue, i) => (
+                            <li key={i}>{clue}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {(activeCand.design.roomsSummary || []).length > 0 && (
+                      <div className="space-y-1">
+                        <div className="text-[10px] font-bold text-[#57606a]">구성 구역 / 방</div>
+                        {(activeCand.design.roomsSummary || []).map((rm, i) => (
+                          <div key={i} className="text-[11px] bg-[#f8fafc] border border-[#e2e8f0] rounded px-2 py-1.5">
+                            <strong className="text-[#1f2328]">{rm.name || `구역 ${i + 1}`}</strong>
+                            {rm.role && (
+                              <span className="ml-1 text-[10px] px-1 py-0.5 rounded bg-slate-200 text-slate-700">
+                                {rm.role}
+                              </span>
+                            )}
+                            <div className="text-[#57606a] mt-0.5">{rm.description}</div>
                           </div>
                         ))}
                       </div>
@@ -755,6 +703,11 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                         {(activeCand.design.usedExistingDb?.actions || []).map((x, i) => (
                           <span key={`eac-${i}`} className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
                             행위: {x}
+                          </span>
+                        ))}
+                        {(activeCand.design.usedExistingDb?.rooms || []).map((x, i) => (
+                          <span key={`er-${i}`} className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                            방: {x}
                           </span>
                         ))}
                       </div>
@@ -783,9 +736,16 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                           <strong>{ac.name}</strong> ({ac.category}): {ac.description}
                         </div>
                       ))}
+                      {(activeCand.design.proposedNewDb?.rooms || []).map((rm, i) => (
+                        <div key={`nr-${i}`} className="text-[11px]">
+                          <span className="font-semibold text-purple-700">[신규 방]</span>{' '}
+                          <strong>{rm.name}</strong>: {rm.description}
+                        </div>
+                      ))}
                       {(activeCand.design.proposedNewDb?.items || []).length === 0 &&
                         (activeCand.design.proposedNewDb?.attributes || []).length === 0 &&
-                        (activeCand.design.proposedNewDb?.actions || []).length === 0 && (
+                        (activeCand.design.proposedNewDb?.actions || []).length === 0 &&
+                        (activeCand.design.proposedNewDb?.rooms || []).length === 0 && (
                           <p className="text-[10px] text-[#8c959f]">신규 DB 추가 없음</p>
                         )}
                     </div>

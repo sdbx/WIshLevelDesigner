@@ -9,30 +9,30 @@ import {
 } from './yjsServer.js';
 
 export const DEFAULT_DESIGNER_PROMPT = `당신은 WishWalk 게임의 수석 레벨 디자이너입니다.
-제공된 현재 DB(아이템/속성/행위/방)를 최대한 활용해 독창적이고 플레이어가 깊이 생각하게 만드는 단일 방(11x11 그리드) 퍼즐 레벨디자인 1건을 설계하세요.
+제공된 현재 DB(아이템/속성/행위/방)를 최대한 활용해 독창적이고 플레이어가 깊이 생각하게 만드는 서술형 레벨디자인 1건을 설계하세요. (좌표나 그리드 제약 없이 자유로운 서술로 작성합니다.)
 
 설계 원칙:
 - 단순 1차원("열쇠 주워 문 열기") 풀이를 피하고, 최소 2단계 이상의 관찰·추론·상호작용 연쇄가 생기게 하세요.
-- 플레이어가 방에 들어왔을 때 눈으로 보고 단서를 유추할 수 있는 명확한 공간 배치와 힌트를 포함하세요.
-- 기존 DB 요소를 우선 활용하되, 퍼즐 성립에 꼭 필요한 신규 아이템/속성/행위가 있다면 반드시 \`proposedNewDb\`에 별도로 제안하세요.
+- 공간의 분위기, 배치된 오브젝트, 동선, 플레이어가 눈으로 보고 단서를 유추할 수 있는 서술을 풍부하게 작성하세요.
+- 기존 DB 요소를 우선 활용하되, 퍼즐 성립에 꼭 필요한 신규 아이템/속성/행위/방이 있다면 반드시 \`proposedNewDb\`에 별도로 제안하세요.
 - 이전 후보와 겹치지 않는 새로운 기믹·상황·테마를 시도하세요.`;
 
-export const DEFAULT_SOLVER_PROMPT = `당신은 이 방에 처음 진입한 실제 플레이어(검증용 풀이기)입니다.
-제작자의 의도된 해법은 주어지지 않습니다. 오직 방 설명, 그리드 배치, 문, 사용 가능한 아이템/속성/행위만 보고 순차적으로 관찰→가설→행동→결과를 기록하세요.
+export const DEFAULT_SOLVER_PROMPT = `당신은 이 레벨에 처음 진입한 실제 플레이어(검증용 풀이기)입니다.
+제작자의 의도된 해법은 주어지지 않습니다. 오직 레벨 서술, 관찰 단서, 구성 구역/방, 사용 가능한 아이템/속성/행위만 보고 순차적으로 관찰→가설→행동→결과를 기록하세요.
 
 검증 원칙:
-- 억지나 찍기 없이 방 안의 단서만으로 자연스럽게 해법에 도달할 수 있는지 엄격히 따지세요.
+- 억지나 찍기 없이 서술 속 단서만으로 자연스럽게 해법에 도달할 수 있는지 엄격히 따지세요.
 - 막히거나 힌트가 부족한 지점, 너무 뻔해서 재미없는 지점을 \`frictionPoints\`에 솔직하게 적으세요.`;
 
 export const DEFAULT_CRITIC_PROMPT = `당신은 냉철한 게임 레벨디자인 리뷰어(평가기)입니다.
-문제 설계, 제작자의 의도, 독립 풀이기의 실제 사고 과정을 모두 비교 분석해 점수(0~100)와 개선 포인트를 도출하세요.
+서술된 문제 설계, 제작자의 의도, 독립 풀이기의 실제 사고 과정을 모두 비교 분석해 점수(0~100)와 개선 포인트를 도출하세요.
 
 평가 기준:
 - 사고 깊이: 단순 1차원 행동이 아닌 2단계 이상의 추론/발견이 있는지
-- 공정성과 단서: 풀이기가 제작자 의도 없이도 자연스럽게 단서를 읽고 납득할 수 있는지
-- 공간 활용: 11x11 그리드, 문 위치, 오브젝트 배치가 의미를 갖는지
+- 공정성과 단서: 풀이기가 제작자 의도 없이도 서술 속 단서를 읽고 납득할 수 있는지
+- 기믹 응집도: 공간/동선/오브젝트/서사가 퍼즐과 자연스럽게 맞물리는지
 - DB 적합성: 기존 DB 활용도와 신규 제안 DB의 필요성이 타당한지
-- 문제 카테고리를 1~4개의 짧은 한국어 태그로 요약하고(예: "1차원적 풀이", "단서 부족", "억지 기믹", "공간 활용 미흡", "우수한 연계"), 개별 비평 항목을 작성하세요.`;
+- 문제 카테고리를 1~4개의 짧은 한국어 태그로 요약하고(예: "1차원적 풀이", "단서 부족", "억지 기믹", "연계 미흡", "우수한 연계"), 개별 비평 항목을 작성하세요.`;
 
 interface GenerationRow {
   id: string;
@@ -261,18 +261,17 @@ async function runSingleCandidatePipeline(
   ).run(candId, gen.id, idx, `후보 #${idx} 생성 중...`, now, now);
 
   try {
-    // Stage 1: Designer
+    // Stage 1: Designer (Prose / Narrative based)
     const designerSys = [
       gen.designer_prompt,
       '',
       '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
       JSON.stringify({
-        title: '방 제목',
+        title: '레벨/퍼즐 제목',
         concept: '한 줄 핵심 컨셉',
-        roomDescription: '플레이어에게 보이는 방의 묘사와 관찰 가능한 단서들',
-        gridSize: 11,
-        doors: [{ label: '입구 문', side: 'bottom', gridX: 5, gridY: 10 }, { label: '출구 문', side: 'top', gridX: 5, gridY: 0 }],
-        gridNotes: [{ gridX: 5, gridY: 5, label: '중앙 장치', detail: '관찰 가능한 특징' }],
+        narrative: '레벨디자인 전체 서술 (공간 묘사, 분위기, 배치된 오브젝트와 기믹, 플레이어 동선 및 상호작용 흐름을 자연스럽게 서술)',
+        clues: ['플레이어가 관찰할 수 있는 핵심 단서 1', '단서 2'],
+        roomsSummary: [{ name: '구역/방 이름', role: '역할 (예: 진입/단서/결승)', description: '서술 요약' }],
         usedExistingDb: {
           items: ['기존 아이템 이름 또는 ID'],
           attributes: ['기존 속성 이름 또는 ID'],
@@ -283,6 +282,7 @@ async function runSingleCandidatePipeline(
           items: [{ name: '신규 아이템명', value: 20, description: '설명' }],
           attributes: [{ name: '신규 속성명', type: 'tag', description: '설명' }],
           actions: [{ name: '신규 행위명', category: '퍼즐', description: '설명' }],
+          rooms: [{ name: '신규 방/구역명', description: '설명' }],
         },
         intendedSolution: {
           summary: '의도된 해법 요약',
@@ -295,7 +295,7 @@ async function runSingleCandidatePipeline(
       dbBrief,
       '',
       `세대: Gen ${gen.number} / 후보 번호: #${idx} / 시드: ${uuidv4().slice(0, 6)}`,
-      '위 조건을 반영해 새로운 레벨디자인 1건을 JSON으로 작성하세요.',
+      '위 조건을 반영해 새로운 서술형 레벨디자인 1건을 JSON으로 작성하세요.',
     ].join('\n');
 
     const designerRaw = await callProviderLlm({
@@ -308,12 +308,11 @@ async function runSingleCandidatePipeline(
     const designObj = extractJsonObject(designerRaw) || {
       title: `후보 #${idx}`,
       concept: designerRaw.slice(0, 120),
-      roomDescription: designerRaw,
-      gridSize: 11,
-      doors: [],
-      gridNotes: [],
+      narrative: designerRaw,
+      clues: [],
+      roomsSummary: [],
       usedExistingDb: { items: [], attributes: [], actions: [], rooms: [] },
-      proposedNewDb: { items: [], attributes: [], actions: [] },
+      proposedNewDb: { items: [], attributes: [], actions: [], rooms: [] },
       intendedSolution: { summary: '(파싱 실패)', steps: [] },
     };
 
@@ -321,10 +320,9 @@ async function runSingleCandidatePipeline(
     const problemWithoutSolution = {
       title: designObj.title,
       concept: designObj.concept,
-      roomDescription: designObj.roomDescription,
-      gridSize: 11,
-      doors: designObj.doors || [],
-      gridNotes: designObj.gridNotes || [],
+      narrative: designObj.narrative || designObj.roomDescription || '',
+      clues: designObj.clues || [],
+      roomsSummary: designObj.roomsSummary || [],
       availableExistingDb: designObj.usedExistingDb || {},
       availableNewObjects: designObj.proposedNewDb || {},
     };
@@ -927,21 +925,27 @@ export function exportCandidateToWorkspace(params: {
       return Math.max(0, Math.min(10, v));
     };
 
-    const doors = rawDoors.slice(0, 8).map((d, di) => {
-      const side =
-        d.side === 'top' || d.side === 'right' || d.side === 'bottom' || d.side === 'left'
-          ? d.side
-          : di === 0
-            ? 'bottom'
-            : 'top';
-      return {
-        id: `door-${uuidv4().slice(0, 6)}`,
-        label: String(d.label || `문 ${di + 1}`),
-        gridX: clamp11(d.gridX, 5),
-        gridY: clamp11(d.gridY, side === 'top' ? 0 : side === 'bottom' ? 10 : 5),
-        side,
-      };
-    });
+    const doors =
+      rawDoors.length > 0
+        ? rawDoors.slice(0, 8).map((d, di) => {
+            const side =
+              d.side === 'top' || d.side === 'right' || d.side === 'bottom' || d.side === 'left'
+                ? d.side
+                : di === 0
+                  ? 'bottom'
+                  : 'top';
+            return {
+              id: `door-${uuidv4().slice(0, 6)}`,
+              label: String(d.label || `문 ${di + 1}`),
+              gridX: clamp11(d.gridX, 5),
+              gridY: clamp11(d.gridY, side === 'top' ? 0 : side === 'bottom' ? 10 : 5),
+              side,
+            };
+          })
+        : [
+            { id: `door-${uuidv4().slice(0, 6)}`, label: '입구', gridX: 5, gridY: 10, side: 'bottom' },
+            { id: `door-${uuidv4().slice(0, 6)}`, label: '출구', gridX: 5, gridY: 0, side: 'top' },
+          ];
 
     const annotations = rawNotes.slice(0, 12).map((nt) => ({
       id: `ann-${uuidv4().slice(0, 6)}`,
@@ -956,8 +960,18 @@ export function exportCandidateToWorkspace(params: {
 
     const itemMentions = itemIds.map((id) => `[[item:${id}]]`).join(', ');
     const actionMentions = actionIds.map((id) => `[[action:${id}]]`).join(', ');
+    const cluesList = Array.isArray(design.clues)
+      ? (design.clues as unknown[]).map((c) => `- ${String(c)}`)
+      : [];
+    const roomsSummaryList = Array.isArray(design.roomsSummary)
+      ? (design.roomsSummary as Array<{ name?: string; role?: string; description?: string }>).map(
+          (rm) => `- ${rm.name || '구역'}${rm.role ? ` (${rm.role})` : ''}: ${rm.description || ''}`
+        )
+      : [];
     const descLines = [
-      String(design.roomDescription || design.concept || ''),
+      String(design.narrative || design.roomDescription || design.concept || ''),
+      cluesList.length > 0 ? `\n[관찰 가능한 단서]\n${cluesList.join('\n')}` : '',
+      roomsSummaryList.length > 0 ? `\n[구성 구역/방]\n${roomsSummaryList.join('\n')}` : '',
       itemMentions ? `\n배치 아이템: ${itemMentions}` : '',
       actionMentions ? `주요 행동: ${actionMentions}` : '',
     ].filter(Boolean);

@@ -90,9 +90,23 @@ export interface ProposedAction {
   description?: string;
 }
 
+export interface DesignRoomSummary {
+  name?: string;
+  role?: string;
+  description?: string;
+}
+
+export interface ProposedRoom {
+  name: string;
+  description?: string;
+}
+
 export interface DesignPayload {
   title?: string;
   concept?: string;
+  narrative?: string;
+  clues?: string[];
+  roomsSummary?: DesignRoomSummary[];
   roomDescription?: string;
   gridSize?: number;
   doors?: DesignDoor[];
@@ -107,6 +121,7 @@ export interface DesignPayload {
     items?: ProposedItem[];
     attributes?: ProposedAttribute[];
     actions?: ProposedAction[];
+    rooms?: ProposedRoom[];
   };
   intendedSolution?: {
     summary?: string;
