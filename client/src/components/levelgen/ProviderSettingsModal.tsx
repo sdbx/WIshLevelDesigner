@@ -76,6 +76,21 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
     void refreshAgy();
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !agySession) return;
+    if (
+      agySession.loginUrl ||
+      agySession.status === 'error' ||
+      agySession.status === 'success'
+    ) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refreshAgy();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [open, agySession]);
+
   if (!open) return null;
 
   const resetForm = () => {
@@ -301,6 +316,21 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
                 </div>
               </div>
             )}
+
+            {agySession?.error && (
+              <p className="text-[11px] font-medium text-rose-600 whitespace-pre-wrap break-all">
+                {agySession.error}
+              </p>
+            )}
+
+            {agySession &&
+              !agySession.loginUrl &&
+              agySession.status === 'pending' &&
+              agySession.rawOutput && (
+                <pre className="p-2.5 rounded-lg bg-white border border-indigo-200 text-[10px] text-[#1f2328] whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
+                  {agySession.rawOutput}
+                </pre>
+              )}
 
             {agyModels.length > 0 && (
               <div className="text-[11px] text-[#57606a]">

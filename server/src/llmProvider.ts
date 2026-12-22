@@ -283,6 +283,15 @@ export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
   });
   activeAgyLoginProc = proc;
 
+  let notifyReady: (() => void) | null = null;
+  const readyPromise = new Promise<void>((resolve) => {
+    const timer = setTimeout(() => resolve(), 6000);
+    notifyReady = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+  });
+
   const handleChunk = (chunk: Buffer | string) => {
     const clean = stripAnsi(String(chunk));
     session.rawOutput = (session.rawOutput + clean).slice(-4000);
@@ -290,6 +299,8 @@ export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
     if (urlMatch && !session.loginUrl) {
       session.loginUrl = urlMatch[0];
       session.status = 'pending';
+      notifyReady?.();
+      notifyReady = null;
     }
   };
 
@@ -303,6 +314,8 @@ export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
         ? '서버에 agy CLI가 설치되어 있지 않습니다.'
         : err.message;
     activeAgyLoginProc = null;
+    notifyReady?.();
+    notifyReady = null;
   });
 
   proc.on('close', (code) => {
@@ -315,10 +328,11 @@ export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
     if (activeAgyLoginProc === proc) {
       activeAgyLoginProc = null;
     }
+    notifyReady?.();
+    notifyReady = null;
   });
 
-  // Wait briefly for the URL to be printed
-  await new Promise((resolve) => setTimeout(resolve, 1800));
+  await readyPromise;
   if (session.status === 'starting' && session.rawOutput.trim()) {
     session.status = 'pending';
   }
