@@ -893,12 +893,35 @@ export async function evolveGenerationPrompts(params: {
   let totalHumanSummaries = 0;
   let upVotes = 0;
   let downVotes = 0;
+  let passedCount = 0;
+  let scoreSum = 0;
+  let minScore = candidates.length > 0 ? Number.POSITIVE_INFINITY : 0;
+  let maxScore = candidates.length > 0 ? Number.NEGATIVE_INFINITY : 0;
   const hofList: string[] = [];
   const discardedNotes: string[] = [];
   const inlineSamples: string[] = [];
   const critiqueFeedbackSamples: string[] = [];
+  const autoCritiqueCandidates: Array<{
+    rank: number;
+    text: string;
+  }> = [];
+  const solverFrictions: string[] = [];
+
+  const severityRank = (sev: unknown): number => {
+    const s = String(sev || '').toLowerCase();
+    if (s === 'critical') return 3;
+    if (s === 'major') return 2;
+    if (s === 'minor') return 1;
+    return 0;
+  };
 
   for (const c of candidates) {
+    const score = Number.isFinite(Number(c.score)) ? Number(c.score) : 0;
+    scoreSum += score;
+    if (score < minScore) minScore = score;
+    if (score > maxScore) maxScore = score;
+    if (c.passedStage1) passedCount++;
+
     for (const cat of c.categories) {
       categoryCount.set(cat, (categoryCount.get(cat) || 0) + 1);
     }
@@ -911,39 +934,106 @@ export async function evolveGenerationPrompts(params: {
       }
     }
     if (c.hallOfFame) {
-      hofList.push(`[우수작${c.hallCategory ? `/${c.hallCategory}` : ''}] ${c.title} (${c.score}점): ${c.concept}`);
+      hofList.push(`[우수작${c.hallCategory ? `/${c.hallCategory}` : ''}] ${c.title} (${score}점): ${c.concept}`);
     }
     for (const cm of c.comments) {
       totalComments++;
       inlineSamples.push(`[${cm.pane} 인라인] ${c.title} / "${cm.quote.slice(0, 60)}" -> ${cm.comment}`);
     }
+
     const critiques = Array.isArray(c.critic.critiques)
       ? (c.critic.critiques as Array<Record<string, unknown>>)
       : [];
     for (const cr of critiques) {
+      const title = String(cr.title || '').trim();
+      const detail = String(cr.detail || '').trim();
+      const category = String(cr.category || '일반').trim();
+      const severity = String(cr.severity || 'minor').trim();
+
       if (cr.vote === 'up') upVotes++;
       if (cr.vote === 'down') downVotes++;
       if (cr.vote === 'up' || cr.vote === 'down' || String(cr.humanReply || '').trim()) {
+        const detailSnippet = detail ? ` (${detail.slice(0, 120)})` : '';
         critiqueFeedbackSamples.push(
-          `[${cr.vote === 'up' ? '👍적절' : cr.vote === 'down' ? '👎부적절' : '대댓글'}] ${cr.title} -> 사람답변: ${String(cr.humanReply || '(없음)')}`
+          `[${cr.vote === 'up' ? '👍적절' : cr.vote === 'down' ? '👎부적절' : '대댓글'}] ${title}${detailSnippet} -> 사람답변: ${String(cr.humanReply || '(없음)')}`
         );
+      }
+
+      if (cr.vote !== 'down' && (title || detail)) {
+        const boost = cr.vote === 'up' ? 10 : 0;
+        const voteTag = cr.vote === 'up' ? '👍 ' : '';
+        autoCritiqueCandidates.push({
+          rank: boost + severityRank(severity),
+          text: `${voteTag}[${severity}/${category}] (${c.title}, ${score}점) ${title}: ${detail.slice(0, 180)}`,
+        });
+      }
+    }
+
+    const frictions = Array.isArray(c.solver.frictionPoints)
+      ? (c.solver.frictionPoints as unknown[])
+      : [];
+    for (const fp of frictions) {
+      const text = String(fp || '').trim();
+      if (text) {
+        solverFrictions.push(`[${c.title} / ${c.passedStage1 ? '통과' : '실패'}] ${text.slice(0, 180)}`);
+      }
+    }
+    if (!c.passedStage1) {
+      const reason = String(c.solver.naturalnessReason || '').trim();
+      if (reason) {
+        solverFrictions.push(`[${c.title} / 풀이 실패 사유] ${reason.slice(0, 180)}`);
       }
     }
   }
 
+  const avgScore = candidates.length > 0 ? Math.round((scoreSum / candidates.length) * 10) / 10 : 0;
+  const passRate = candidates.length > 0 ? Math.round((passedCount / candidates.length) * 100) : 0;
+
+  const topPerformers = candidates
+    .filter((c) => c.decision !== 'discarded')
+    .slice()
+    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
+    .slice(0, 5)
+    .map((c) => {
+      const summary = String(c.critic.summary || '').trim().slice(0, 220) || '(요약 없음)';
+      return `- ${c.title} (${c.score}점 / 풀이:${c.passedStage1 ? '통과' : '실패'}) | 컨셉: ${String(c.concept || '').slice(0, 100)} | 평가: ${summary}`;
+    });
+
+  const lowPerformers = candidates
+    .slice()
+    .sort((a, b) => {
+      const passDiff = (a.passedStage1 ? 1 : 0) - (b.passedStage1 ? 1 : 0);
+      if (passDiff !== 0) return passDiff;
+      return Number(a.score || 0) - Number(b.score || 0);
+    })
+    .slice(0, 6)
+    .map((c) => {
+      const cats = c.categories.length > 0 ? c.categories.join(', ') : '(없음)';
+      const summary = String(c.critic.summary || '').trim().slice(0, 180) || '(요약 없음)';
+      const solverReason = String(c.solver.naturalnessReason || '').trim().slice(0, 180);
+      return `- ${c.title} (${c.score}점 / 풀이:${c.passedStage1 ? '통과' : '실패'}) | 분류: ${cats} | 평가: ${summary}${solverReason ? ` | 풀이기: ${solverReason}` : ''}`;
+    });
+
+  const autoCritiques = autoCritiqueCandidates
+    .sort((a, b) => b.rank - a.rank)
+    .slice(0, 30)
+    .map((item) => item.text);
+
   const topCategories = Array.from(categoryCount.entries())
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 8)
+    .slice(0, 10)
     .map(([name, count]) => ({ name, count }));
 
   const evolverSys = `당신은 AI 레벨디자인 파이프라인의 프롬프트 진화 설계자입니다.
 다음 세대(Gen ${gen.number + 1})를 위해 제작기(Designer), 풀이기(Solver), 평가기(Critic) 3개의 시스템 프롬프트를 업그레이드하세요.
 
-최우선 규칙:
-1. **사람의 피드백(총괄 지시, 인라인 댓글, 종합 메모, 우수작, 👍/👎, 대댓글)이 LLM 자동 비평보다 절대적으로 최우선입니다.**
-2. 사람이 👎(부적절) 표시한 LLM 평가 패턴은 평가기 프롬프트에서 명시적으로 금지/교정하세요.
-3. 우수작의 좋은 구조는 제작기 프롬프트에 강화하고, 폐기된 사유와 최다 문제 카테고리는 구체적 금지/개선 조건으로 바꾸세요.
-4. 각 프롬프트는 실제 바로 실행 가능한 완성형 한국어 시스템 프롬프트로 작성하세요.
+2단계 셀프 피드백 규칙:
+1. **1순위 — 사람의 피드백**: 총괄 지시, 인라인 댓글, 종합 메모, 우수작, 폐기 사유, 👍/👎, 대댓글은 LLM 자동 평가보다 절대적으로 최우선입니다.
+2. **2순위 — LLM 자동 평가 기반 셀프 피드백**: 사람 피드백이 적거나 비어 있더라도, 평균 점수, 풀이기 통과율, 상위권/하위권 후보 요약, 👎 처리되지 않은 LLM 자동 비평, 최다 문제 카테고리, 풀이기 막힌 지점 및 실패 사유를 적극 분석해 구조적 약점을 진단하고 3개 프롬프트를 모두 구체적으로 개선하세요.
+3. **제작기(Designer) 강화**: 우수작 및 상위권 후보의 강점 구조는 강화하고, 반복된 최다 문제 카테고리·자동 비평 지적·풀이기 막힌 지점·폐기 사유는 명확한 금지/품질 조건으로 변환하세요.
+4. **풀이기(Solver) 정교화**: 풀이 실패 및 막힌 지점 패턴을 참고해 억지 실패/과도한 추측이 발생하지 않도록 관찰-가설-행동 검증 절차를 보강하세요.
+5. **평가기(Critic) 교정**: 사람이 👎(부적절) 표시한 LLM 평가 패턴은 명시적으로 금지/교정하고, 👍 표시되거나 실제 문제 해결에 유효했던 기준과 변별력을 강화하세요.
+6. 각 프롬프트는 실제 바로 실행 가능한 완성형 한국어 시스템 프롬프트로 작성하세요.
 
 반드시 순수 JSON 객체 하나만 출력하세요:
 {"designerPrompt":"...","solverPrompt":"...","criticPrompt":"...","changeSummary":"핵심 변경점 요약 (3~6줄)"}`;
@@ -954,12 +1044,12 @@ export async function evolveGenerationPrompts(params: {
     `### 풀이기 프롬프트\n${gen.solver_prompt}`,
     `### 평가기 프롬프트\n${gen.critic_prompt}`,
     '',
-    '[사람 총괄 지시 (최우선)]',
+    '[사람 총괄 지시 (1순위 최우선)]',
     `- 제작기 지시: ${params.designerFeedback || '(없음)'}`,
     `- 풀이기 지시: ${params.solverFeedback || '(없음)'}`,
     `- 평가기 지시: ${params.criticFeedback || '(없음)'}`,
     '',
-    `[통계] 총 후보 ${candidates.length}건, 인라인 댓글 ${totalComments}건, 종합 메모 ${totalHumanSummaries}건, LLM 피드백 👍${upVotes} / 👎${downVotes}`,
+    `[통계] 총 후보 ${candidates.length}건, 평균 점수 ${avgScore}점 (최저 ${minScore} / 최고 ${maxScore}), 풀이기 통과율 ${passRate}% (${passedCount}/${candidates.length}), 인라인 댓글 ${totalComments}건, 종합 메모 ${totalHumanSummaries}건, LLM 피드백 👍${upVotes} / 👎${downVotes}`,
     `[최다 문제 카테고리] ${topCategories.map((t) => `${t.name}(${t.count})`).join(', ') || '(없음)'}`,
     '',
     '[우수작 예시]',
@@ -973,6 +1063,18 @@ export async function evolveGenerationPrompts(params: {
     '',
     '[LLM 피드백에 대한 사람 판정 및 대댓글]',
     critiqueFeedbackSamples.slice(0, 25).join('\n') || '(없음)',
+    '',
+    '[상위권 후보 평가 요약 (강화할 패턴)]',
+    topPerformers.join('\n') || '(없음)',
+    '',
+    '[하위권 / 풀이 실패 후보 평가 요약 (개선 대상)]',
+    lowPerformers.join('\n') || '(없음)',
+    '',
+    '[LLM 자동 비평 핵심 지적 (👎 제외, 심각도순)]',
+    autoCritiques.join('\n') || '(없음)',
+    '',
+    '[풀이기(Solver) 막힌 지점 및 실패 사유]',
+    solverFrictions.slice(0, 25).join('\n') || '(없음)',
   ].join('\n');
 
   const raw = await callProviderLlm({
@@ -996,6 +1098,10 @@ export async function evolveGenerationPrompts(params: {
       downVotes,
       hallOfFameCount: hofList.length,
       topCategories,
+      avgScore,
+      passRate,
+      autoCritiqueCount: autoCritiques.length,
+      solverFrictionCount: solverFrictions.length,
     },
   };
 }
