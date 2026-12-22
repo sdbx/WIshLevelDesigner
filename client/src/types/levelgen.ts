@@ -73,6 +73,8 @@ export interface GenerationRecord {
   criticModel: string;
   evolverProviderId: string;
   evolverModel: string;
+  gmProviderId?: string;
+  gmModel?: string;
   designerPool?: ProviderSlot[];
   solverPool?: ProviderSlot[];
   criticPool?: ProviderSlot[];
@@ -184,6 +186,7 @@ export interface DesignPayload {
   _meta?: {
     designer?: string;
     solver?: string;
+    gm?: string;
     critic?: string;
   };
 }

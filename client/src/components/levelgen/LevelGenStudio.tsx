@@ -518,7 +518,12 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                   </span>
                   {activeCand.design._meta.solver && (
                     <span className="px-2 py-0.5 rounded bg-[#f1f5f9] border border-[#e2e8f0]">
-                      풀이: {activeCand.design._meta.solver}
+                      플레이어: {activeCand.design._meta.solver}
+                    </span>
+                  )}
+                  {activeCand.design._meta.gm && (
+                    <span className="px-2 py-0.5 rounded bg-[#f1f5f9] border border-[#e2e8f0]">
+                      GM: {activeCand.design._meta.gm}
                     </span>
                   )}
                   {activeCand.design._meta.critic && (

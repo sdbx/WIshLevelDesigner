@@ -155,6 +155,8 @@ const LEGACY_GEN_COLUMNS: Array<[string, string]> = [
   ['doc_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
   ['session_id', "TEXT NOT NULL DEFAULT ''"],
   ['mode', "TEXT NOT NULL DEFAULT 'fresh'"],
+  ['gm_provider_id', "TEXT NOT NULL DEFAULT ''"],
+  ['gm_model', "TEXT NOT NULL DEFAULT ''"],
 ];
 for (const [col, def] of LEGACY_GEN_COLUMNS) {
   try {

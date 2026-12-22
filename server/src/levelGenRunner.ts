@@ -190,6 +190,8 @@ interface GenerationRow {
   critic_model: string;
   evolver_provider_id: string;
   evolver_model: string;
+  gm_provider_id?: string;
+  gm_model?: string;
   designer_pool_json?: string;
   solver_pool_json?: string;
   critic_pool_json?: string;
@@ -399,6 +401,8 @@ export function listGenerations(sessionId?: string) {
     criticModel: r.critic_model,
     evolverProviderId: r.evolver_provider_id,
     evolverModel: r.evolver_model,
+    gmProviderId: r.gm_provider_id || '',
+    gmModel: r.gm_model || '',
     designerPool: safeParseJson<ProviderSlot[]>(r.designer_pool_json || '[]', []),
     solverPool: safeParseJson<ProviderSlot[]>(r.solver_pool_json || '[]', []),
     criticPool: safeParseJson<ProviderSlot[]>(r.critic_pool_json || '[]', []),
@@ -607,10 +611,11 @@ async function runInteractiveSolverLoop(params: {
   gen: GenerationRow;
   designObj: Record<string, unknown>;
   solverSlot: ProviderSlot;
+  gmSlot: ProviderSlot;
   idx: number;
   signal: AbortSignal;
 }): Promise<Record<string, unknown>> {
-  const { gen, designObj, solverSlot, idx, signal } = params;
+  const { gen, designObj, solverSlot, gmSlot, idx, signal } = params;
   const maxTurns = 6;
   const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
 
@@ -630,15 +635,15 @@ async function runInteractiveSolverLoop(params: {
   appendGenLog(
     gen.id,
     'info',
-    `멀티턴 플레이 테스트 시작 (GM ↔ 블라인드 플레이어, 최대 ${maxTurns}턴) — ${slotLabel(solverSlot)}`,
+    `멀티턴 플레이 테스트 시작 (최대 ${maxTurns}턴 · GM=${slotLabel(gmSlot)} / 플레이어=${slotLabel(solverSlot)})`,
     idx,
     '2/3 풀이기'
   );
 
   // Turn 0: GM generates objective entry scene ONLY (zero spoilers, zero hiddenLinks)
   const gmTurn0Raw = await callProviderLlm({
-    providerId: solverSlot.providerId,
-    modelOverride: solverSlot.model || undefined,
+    providerId: gmSlot.providerId,
+    modelOverride: gmSlot.model || undefined,
     temperature: 0.2,
     timeoutMs: 120000,
     systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
@@ -721,8 +726,8 @@ async function runInteractiveSolverLoop(params: {
 
     // GM adjudicates player's action strictly against level spec + state history
     const gmRaw = await callProviderLlm({
-      providerId: solverSlot.providerId,
-      modelOverride: solverSlot.model || undefined,
+      providerId: gmSlot.providerId,
+      modelOverride: gmSlot.model || undefined,
       temperature: 0.2,
       timeoutMs: 120000,
       systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
@@ -868,6 +873,9 @@ async function runSingleCandidatePipeline(
 
   const designerSlot = pickSlot(gen.designer_pool_json, gen.designer_provider_id, gen.designer_model);
   const solverSlot = pickSlot(gen.solver_pool_json, gen.solver_provider_id, gen.solver_model);
+  const gmSlot: ProviderSlot = gen.gm_provider_id
+    ? { providerId: gen.gm_provider_id, model: gen.gm_model || '' }
+    : solverSlot;
   const criticSlot = pickSlot(gen.critic_pool_json, gen.critic_provider_id, gen.critic_model);
 
   const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
@@ -928,6 +936,7 @@ async function runSingleCandidatePipeline(
     designObj._meta = {
       designer: slotLabel(designerSlot),
       solver: slotLabel(solverSlot),
+      gm: slotLabel(gmSlot),
       critic: slotLabel(criticSlot),
     };
 
@@ -953,6 +962,7 @@ async function runSingleCandidatePipeline(
       gen,
       designObj,
       solverSlot,
+      gmSlot,
       idx,
       signal,
     });
@@ -1056,6 +1066,9 @@ async function runRefineCandidatePipeline(
 
   const designerSlot = pickSlot(gen.designer_pool_json, gen.designer_provider_id, gen.designer_model);
   const solverSlot = pickSlot(gen.solver_pool_json, gen.solver_provider_id, gen.solver_model);
+  const gmSlot: ProviderSlot = gen.gm_provider_id
+    ? { providerId: gen.gm_provider_id, model: gen.gm_model || '' }
+    : solverSlot;
   const criticSlot = pickSlot(gen.critic_pool_json, gen.critic_provider_id, gen.critic_model);
   const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
 
@@ -1178,6 +1191,7 @@ async function runRefineCandidatePipeline(
     designObj._meta = {
       designer: slotLabel(designerSlot),
       solver: slotLabel(solverSlot),
+      gm: slotLabel(gmSlot),
       critic: slotLabel(criticSlot),
     };
 
@@ -1200,6 +1214,7 @@ async function runRefineCandidatePipeline(
       gen,
       designObj,
       solverSlot,
+      gmSlot,
       idx,
       signal,
     });
@@ -1302,6 +1317,8 @@ export function startGenerationBatch(params: {
   criticModel?: string;
   evolverProviderId?: string;
   evolverModel?: string;
+  gmProviderId?: string;
+  gmModel?: string;
   designerPool?: ProviderSlot[];
   solverPool?: ProviderSlot[];
   criticPool?: ProviderSlot[];
@@ -1373,9 +1390,10 @@ export function startGenerationBatch(params: {
       solver_provider_id, solver_model,
       critic_provider_id, critic_model,
       evolver_provider_id, evolver_model,
+      gm_provider_id, gm_model,
       designer_pool_json, solver_pool_json, critic_pool_json, doc_ids_json,
       parent_generation_id, evolution_notes, created_by, created_at
-    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     genId,
     sessionId,
@@ -1394,6 +1412,8 @@ export function startGenerationBatch(params: {
     (cLead.model || '').trim(),
     params.evolverProviderId || cLead.providerId || 'codex-default',
     (params.evolverModel || cLead.model || '').trim(),
+    (params.gmProviderId || '').trim(),
+    (params.gmModel || '').trim(),
     JSON.stringify(dPool),
     JSON.stringify(sPool),
     JSON.stringify(cPool),

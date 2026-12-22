@@ -133,6 +133,8 @@ export const startGenerationApi = async (params: {
   criticModel?: string;
   evolverProviderId?: string;
   evolverModel?: string;
+  gmProviderId?: string;
+  gmModel?: string;
   designerPool?: ProviderSlot[];
   solverPool?: ProviderSlot[];
   criticPool?: ProviderSlot[];

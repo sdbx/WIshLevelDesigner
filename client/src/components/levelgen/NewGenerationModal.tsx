@@ -27,6 +27,8 @@ interface SavedConfig {
   criticPool?: ProviderSlot[];
   evolverProviderId?: string;
   evolverModel?: string;
+  gmProviderId?: string;
+  gmModel?: string;
   docIds?: string[];
 }
 
@@ -93,6 +95,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   const [criticPool, setCriticPool] = useState<ProviderSlot[]>([{ providerId: defaultProvId, model: '' }]);
   const [evolverProviderId, setEvolverProviderId] = useState(defaultProvId);
   const [evolverModel, setEvolverModel] = useState('');
+  const [gmProviderId, setGmProviderId] = useState(defaultProvId);
+  const [gmModel, setGmModel] = useState('');
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
   const [showDocPicker, setShowDocPicker] = useState(true);
   const [designerPrompt, setDesignerPrompt] = useState('');
@@ -133,6 +137,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
     setCriticPool(normalizePool(saved.criticPool, sourceGen?.criticProviderId));
     setEvolverProviderId(validProv(saved.evolverProviderId || sourceGen?.evolverProviderId));
     setEvolverModel(saved.evolverModel || '');
+    setGmProviderId(validProv(saved.gmProviderId || sourceGen?.gmProviderId || sourceGen?.solverProviderId));
+    setGmModel(saved.gmModel || sourceGen?.gmModel || '');
     const allIdeaIds = ideaFiles.map((f) => f.id);
     setSelectedDocIds(
       saved.docIds
@@ -242,6 +248,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         criticPool,
         evolverProviderId,
         evolverModel,
+        gmProviderId,
+        gmModel,
         docIds: selectedDocIds,
       };
       try {
@@ -270,6 +278,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         criticModel: cLead.model,
         evolverProviderId,
         evolverModel,
+        gmProviderId,
+        gmModel,
         designerPool,
         solverPool,
         criticPool,
@@ -464,10 +474,38 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
             </div>
           )}
 
-          {/* Multi-API Parallel Pools + Evolver */}
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-2.5">
+          {/* Multi-API Parallel Pools + GM Engine + Evolver */}
+          <div className="grid grid-cols-1 lg:grid-cols-5 gap-2.5">
             {renderPoolEditor('1. 제작기 (Designer)', designerPool, setDesignerPool)}
-            {renderPoolEditor('2. 풀이기 (Solver)', solverPool, setSolverPool)}
+            {renderPoolEditor('2. 플레이어 (Solver)', solverPool, setSolverPool)}
+
+            <div className="p-2.5 rounded-lg border border-emerald-200 bg-emerald-50/40 space-y-2">
+              <div className="text-[11px] font-bold text-emerald-950">
+                2-B. GM 엔진{' '}
+                <span className="text-[10px] font-normal text-emerald-700">(flash/mini 권장)</span>
+              </div>
+              <select
+                value={gmProviderId}
+                onChange={(e) => {
+                  setGmProviderId(e.target.value);
+                  setGmModel('');
+                }}
+                className="w-full px-1.5 py-1 text-[11px] border border-[#d0d7de] rounded bg-white"
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.kind})
+                  </option>
+                ))}
+              </select>
+              <ModelSelect
+                kind={getKind(gmProviderId)}
+                value={gmModel}
+                onChange={setGmModel}
+                liveOptions={liveModelsByProvider[gmProviderId]}
+              />
+            </div>
+
             {renderPoolEditor('3. 평가기 (Critic)', criticPool, setCriticPool)}
 
             <div className="p-2.5 rounded-lg border border-[#e5e7eb] bg-[#fafbfc] space-y-2">

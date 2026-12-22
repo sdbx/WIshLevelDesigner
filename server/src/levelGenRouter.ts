@@ -158,6 +158,8 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
       criticModel: String(req.body?.criticModel || ''),
       evolverProviderId: String(req.body?.evolverProviderId || ''),
       evolverModel: String(req.body?.evolverModel || ''),
+      gmProviderId: String(req.body?.gmProviderId || ''),
+      gmModel: String(req.body?.gmModel || ''),
       designerPool: Array.isArray(req.body?.designerPool) ? req.body.designerPool : undefined,
       solverPool: Array.isArray(req.body?.solverPool) ? req.body.solverPool : undefined,
       criticPool: Array.isArray(req.body?.criticPool) ? req.body.criticPool : undefined,
