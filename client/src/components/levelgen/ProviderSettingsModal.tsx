@@ -159,7 +159,13 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
     try {
       const res = await startAgyLoginApi();
       setAgySession(res.session);
-      setAgyMsg('아래 링크를 열어 로그인한 뒤 발급된 인증 코드(또는 URL)를 붙여넣으세요.');
+      if (res.session.loginUrl) {
+        setAgyMsg('아래 링크를 열어 로그인한 뒤 발급된 인증 코드(또는 URL)를 붙여넣으세요.');
+      } else if (res.session.error) {
+        setAgyMsg(res.session.error);
+      } else {
+        setAgyMsg('AGY 로그인 URL을 생성하는 중입니다... 잠시만 기다려주세요.');
+      }
     } catch (err) {
       setAgyMsg(err instanceof Error ? err.message : 'AGY 로그인 시작 실패');
     } finally {
@@ -271,7 +277,7 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
                 onClick={handleStartAgyLogin}
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
               >
-                AGY 로그인 시작 (--no-browser)
+                {agyBusy ? '로그인 URL 불러오는 중...' : 'AGY 로그인 시작 (--no-browser)'}
               </button>
               {agyStatus?.loggedIn && (
                 <button
@@ -325,11 +331,15 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
 
             {agySession &&
               !agySession.loginUrl &&
-              agySession.status === 'pending' &&
-              agySession.rawOutput && (
-                <pre className="p-2.5 rounded-lg bg-white border border-indigo-200 text-[10px] text-[#1f2328] whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
-                  {agySession.rawOutput}
-                </pre>
+              (agySession.status === 'starting' || agySession.status === 'pending') && (
+                <div className="p-2.5 rounded-lg bg-white border border-indigo-200 text-[11px] text-indigo-800 space-y-1.5">
+                  <div>AGY 로그인 URL을 생성하는 중입니다... (잠시만 기다려주세요)</div>
+                  {agySession.rawOutput && (
+                    <pre className="text-[10px] text-[#1f2328] whitespace-pre-wrap break-all max-h-36 overflow-y-auto">
+                      {agySession.rawOutput}
+                    </pre>
+                  )}
+                </div>
               )}
 
             {agyModels.length > 0 && (

@@ -285,7 +285,7 @@ export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
 
   let notifyReady: (() => void) | null = null;
   const readyPromise = new Promise<void>((resolve) => {
-    const timer = setTimeout(() => resolve(), 6000);
+    const timer = setTimeout(() => resolve(), 15000);
     notifyReady = () => {
       clearTimeout(timer);
       resolve();
