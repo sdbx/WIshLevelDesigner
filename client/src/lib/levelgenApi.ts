@@ -7,6 +7,7 @@ import type {
   CriticPayload,
   DefaultPrompts,
   EvolutionResult,
+  GenerationLogEntry,
   GenerationRecord,
   LlmProviderRecord,
   ProviderKind,
@@ -61,6 +62,12 @@ export const deleteProviderApi = (id: string) =>
     method: 'DELETE',
   });
 
+export const testProviderApi = (id: string) =>
+  lgFetch<{ ok: boolean; elapsedMs: number; reply?: string; error?: string }>(
+    `/api/levelgen/providers/${encodeURIComponent(id)}/test`,
+    { method: 'POST' }
+  );
+
 export const fetchAgyStatus = () =>
   lgFetch<{ agyStatus: AgyStatusInfo; session: AgyLoginSession | null }>(
     '/api/levelgen/agy/status'
@@ -112,6 +119,13 @@ export const stopGenerationApi = (id: string) =>
   lgFetch<{ stopped: boolean }>(`/api/levelgen/generations/${encodeURIComponent(id)}/stop`, {
     method: 'POST',
   });
+
+export const fetchGenerationLogs = async (id: string) =>
+  (
+    await lgFetch<{ logs: GenerationLogEntry[] }>(
+      `/api/levelgen/generations/${encodeURIComponent(id)}/logs`
+    )
+  ).logs;
 
 export const deleteGenerationApi = (id: string) =>
   lgFetch<{ deleted: boolean }>(`/api/levelgen/generations/${encodeURIComponent(id)}`, {

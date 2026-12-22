@@ -9,6 +9,7 @@ import {
   deleteGeneration,
   evolveGenerationPrompts,
   exportCandidateToWorkspace,
+  getGenerationLogs,
   listCandidates,
   listGenerations,
   startGenerationBatch,
@@ -24,6 +25,7 @@ import {
   logoutAgy,
   startAgyLogin,
   submitAgyLoginCode,
+  testProviderConnection,
   upsertProvider,
   type ProviderKind,
 } from './llmProvider.js';
@@ -71,6 +73,11 @@ levelGenRouter.delete('/providers/:id', requireAuth, (req: AuthenticatedRequest,
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : '프로바이더 삭제 실패' });
   }
+});
+
+levelGenRouter.post('/providers/:id/test', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const result = await testProviderConnection(String(req.params.id || ''));
+  res.json(result);
 });
 
 // Antigravity CLI (agy) Auth
@@ -142,6 +149,10 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
 levelGenRouter.post('/generations/:id/stop', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const result = stopGenerationBatch(String(req.params.id || ''));
   res.json(result);
+});
+
+levelGenRouter.get('/generations/:id/logs', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  res.json({ logs: getGenerationLogs(String(req.params.id || '')) });
 });
 
 levelGenRouter.delete('/generations/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {

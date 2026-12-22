@@ -19,6 +19,7 @@ import {
   saveProvider,
   startAgyLoginApi,
   submitAgyLoginCodeApi,
+  testProviderApi,
 } from '../../lib/levelgenApi';
 import type {
   AgyLoginSession,
@@ -56,6 +57,34 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
   const [effort, setEffort] = useState('medium');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [testResults, setTestResults] = useState<
+    Record<string, { busy: boolean; ok?: boolean; elapsedMs?: number; text?: string }>
+  >({});
+
+  const handleTestProvider = async (id: string) => {
+    setTestResults((prev) => ({ ...prev, [id]: { busy: true } }));
+    try {
+      const res = await testProviderApi(id);
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: {
+          busy: false,
+          ok: res.ok,
+          elapsedMs: res.elapsedMs,
+          text: res.ok ? res.reply || 'OK' : res.error || '실패',
+        },
+      }));
+    } catch (err) {
+      setTestResults((prev) => ({
+        ...prev,
+        [id]: {
+          busy: false,
+          ok: false,
+          text: err instanceof Error ? err.message : '요청 실패',
+        },
+      }));
+    }
+  };
 
   const refreshAgy = async () => {
     try {
@@ -356,58 +385,82 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
           <section className="space-y-2">
             <h3 className="text-xs font-bold text-[#1f2328]">등록된 LLM 프로바이더 ({providers.length})</h3>
             <div className="space-y-1.5">
-              {providers.map((p) => (
+              {providers.map((p) => {
+                const tr = testResults[p.id];
+                return (
                 <div
                   key={p.id}
-                  className="px-3 py-2 rounded-lg border border-[#d0d7de] bg-[#fafbfc] flex items-center justify-between gap-3 text-xs"
+                  className="px-3 py-2 rounded-lg border border-[#d0d7de] bg-[#fafbfc] space-y-1 text-xs"
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 font-semibold text-[#1f2328]">
-                      <span>{p.name}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 text-[10px] font-mono">
-                        {p.kind}
-                      </span>
-                      {p.builtIn && (
-                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px]">
-                          기본
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 font-semibold text-[#1f2328]">
+                        <span>{p.name}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200/70 text-slate-700 text-[10px] font-mono">
+                          {p.kind}
                         </span>
-                      )}
-                      {p.kind === 'openai_compat' && (
-                        <span
-                          className={`text-[10px] ${
-                            p.hasApiKey ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {p.hasApiKey ? 'API Key 저장됨' : 'Key 미입력(공용 키 폴백)'}
-                        </span>
-                      )}
+                        {p.builtIn && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px]">
+                            기본
+                          </span>
+                        )}
+                        {p.kind === 'openai_compat' && (
+                          <span
+                            className={`text-[10px] ${
+                              p.hasApiKey ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {p.hasApiKey ? 'API Key 저장됨' : 'Key 미입력(공용 키 폴백)'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#656d76] truncate font-mono">
+                        모델: {p.defaultModel || '(CLI 기본)'} · 추론: {p.effort}
+                        {p.baseUrl ? ` · ${p.baseUrl}` : ''}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-[#656d76] truncate font-mono">
-                      모델: {p.defaultModel || '(CLI 기본)'} · 추론: {p.effort}
-                      {p.baseUrl ? ` · ${p.baseUrl}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => startEdit(p)}
-                      className="px-2 py-1 rounded border border-[#d0d7de] bg-white hover:bg-[#f3f4f6] text-[11px] cursor-pointer"
-                    >
-                      편집
-                    </button>
-                    {!p.builtIn && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleDelete(p.id)}
-                        className="p-1 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"
-                        title="삭제"
+                        disabled={tr?.busy}
+                        onClick={() => void handleTestProvider(p.id)}
+                        className="px-2 py-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 text-[11px] font-semibold cursor-pointer"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        {tr?.busy ? '테스트 중...' : '연결 테스트'}
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => startEdit(p)}
+                        className="px-2 py-1 rounded border border-[#d0d7de] bg-white hover:bg-[#f3f4f6] text-[11px] cursor-pointer"
+                      >
+                        편집
+                      </button>
+                      {!p.builtIn && (
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(p.id)}
+                          className="p-1 rounded hover:bg-rose-50 text-rose-600 cursor-pointer"
+                          title="삭제"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {tr && !tr.busy && (
+                    <div
+                      className={`text-[10px] font-mono break-all ${
+                        tr.ok ? 'text-emerald-700' : 'text-rose-600'
+                      }`}
+                    >
+                      {tr.ok
+                        ? `✓ 연결 성공 (${((tr.elapsedMs || 0) / 1000).toFixed(1)}s): ${tr.text}`
+                        : `✕ 연결 실패 (${((tr.elapsedMs || 0) / 1000).toFixed(1)}s): ${tr.text}`}
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 

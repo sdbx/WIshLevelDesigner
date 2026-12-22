@@ -94,7 +94,41 @@ interface CommentRow {
   created_at: string;
 }
 
+export interface GenerationLogEntry {
+  ts: string;
+  level: 'info' | 'warn' | 'error';
+  candIdx?: number;
+  stage?: string;
+  message: string;
+}
+
 const activeGenerations = new Map<string, AbortController>();
+const generationLogs = new Map<string, GenerationLogEntry[]>();
+
+function appendGenLog(
+  genId: string,
+  level: 'info' | 'warn' | 'error',
+  message: string,
+  candIdx?: number,
+  stage?: string
+): void {
+  const list = generationLogs.get(genId) || [];
+  list.push({
+    ts: new Date().toISOString(),
+    level,
+    candIdx,
+    stage,
+    message,
+  });
+  if (list.length > 250) {
+    list.splice(0, list.length - 250);
+  }
+  generationLogs.set(genId, list);
+}
+
+export function getGenerationLogs(genId: string): GenerationLogEntry[] {
+  return generationLogs.get(genId) || [];
+}
 
 function safeParseJson<T>(raw: string, fallback: T): T {
   try {
@@ -325,12 +359,14 @@ async function runSingleCandidatePipeline(
       '위 조건을 반영해 새로운 서술형 레벨디자인 1건을 JSON으로 작성하세요.',
     ].join('\n');
 
+    appendGenLog(gen.id, 'info', '제작기(Designer) 호출 시작', idx, '1/3 제작기');
     const designerRaw = await callProviderLlm({
       providerId: gen.designer_provider_id,
       modelOverride: gen.designer_model || undefined,
       systemPrompt: designerSys,
       userPrompt: designerUser,
       signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 제작기'),
     });
     const designObj = extractJsonObject(designerRaw) || {
       title: `후보 #${idx}`,
@@ -399,12 +435,14 @@ async function runSingleCandidatePipeline(
       JSON.stringify(problemWithoutSolution, null, 2),
     ].join('\n');
 
+    appendGenLog(gen.id, 'info', '독립 풀이기(Solver) 호출 시작', idx, '2/3 풀이기');
     const solverRaw = await callProviderLlm({
       providerId: gen.solver_provider_id,
       modelOverride: gen.solver_model || undefined,
       systemPrompt: solverSys,
       userPrompt: solverUser,
       signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 풀이기'),
     });
     const solverObj = extractJsonObject(solverRaw) || {
       canSolveNaturally: false,
@@ -460,12 +498,14 @@ async function runSingleCandidatePipeline(
       JSON.stringify(solverObj, null, 2),
     ].join('\n');
 
+    appendGenLog(gen.id, 'info', '평가기(Critic) 호출 시작', idx, '3/3 평가기');
     const criticRaw = await callProviderLlm({
       providerId: gen.critic_provider_id,
       modelOverride: gen.critic_model || undefined,
       systemPrompt: criticSys,
       userPrompt: criticUser,
       signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '3/3 평가기'),
     });
     const criticObj = extractJsonObject(criticRaw) || {
       score: 50,
@@ -521,8 +561,10 @@ async function runSingleCandidatePipeline(
       new Date().toISOString(),
       candId
     );
+    appendGenLog(gen.id, 'info', `후보 완료 (${score}점, ${passed ? '1차 통과' : '1차 보류'})`, idx, '완료');
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
+    appendGenLog(gen.id, 'error', errMsg, idx, currentStage);
     db.prepare(
       `UPDATE level_gen_candidates
        SET status = 'failed',
@@ -602,6 +644,11 @@ export function startGenerationBatch(params: {
   const ac = new AbortController();
   activeGenerations.set(genId, ac);
   const dbBrief = buildWorkspaceDbBrief();
+  appendGenLog(
+    genId,
+    'info',
+    `Gen ${nextNumber} 배치 시작 (총 ${targetCount}건, 동시 실행 ${concurrency})`
+  );
 
   void (async () => {
     let cursor = 1;
@@ -617,6 +664,11 @@ export function startGenerationBatch(params: {
       const workers = Array.from({ length: Math.min(concurrency, targetCount) }, () => worker());
       await Promise.all(workers);
       const finalStatus = ac.signal.aborted ? 'stopped' : 'completed';
+      appendGenLog(
+        genId,
+        finalStatus === 'stopped' ? 'warn' : 'info',
+        `Gen ${nextNumber} 배치 ${finalStatus === 'stopped' ? '중단됨' : '완료'}`
+      );
       db.prepare('UPDATE level_gen_generations SET status = ? WHERE id = ?').run(
         finalStatus,
         genId
@@ -636,6 +688,7 @@ export function stopGenerationBatch(genId: string): { stopped: boolean } {
   if (ac) {
     ac.abort();
   }
+  appendGenLog(genId, 'warn', '사용자에 의해 배치 실행이 중단되었습니다.');
   db.prepare(`UPDATE level_gen_generations SET status = 'stopped' WHERE id = ?`).run(genId);
   db.prepare(
     `UPDATE level_gen_candidates

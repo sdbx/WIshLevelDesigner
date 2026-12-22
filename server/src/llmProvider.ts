@@ -151,7 +151,8 @@ function runCliProcess(
   env: NodeJS.ProcessEnv,
   stdinText: string | null,
   timeoutMs: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onLog?: (level: 'info' | 'warn' | 'error', msg: string) => void
 ): Promise<{
   code: number | null;
   stdout: string;
@@ -164,6 +165,9 @@ function runCliProcess(
     let stderr = '';
     let settled = false;
     let aborted = false;
+    let stdoutLoggedFirst = false;
+    let lastByteLogAt = 0;
+    let lastErrLogAt = 0;
 
     const proc = spawn(cmd, args, {
       env,
@@ -204,6 +208,7 @@ function runCliProcess(
 
     const timer = setTimeout(() => {
       stderr += `\nTimeout after ${timeoutMs}ms`;
+      onLog?.('error', `타임아웃 (${Math.round(timeoutMs / 1000)}초 초과)`);
       try {
         proc.kill('SIGKILL');
       } catch {}
@@ -211,10 +216,32 @@ function runCliProcess(
     }, timeoutMs);
 
     proc.stdout?.on('data', (chunk) => {
-      stdout += String(chunk);
+      const s = String(chunk);
+      stdout += s;
+      const now = Date.now();
+      if (!stdoutLoggedFirst && s.trim()) {
+        stdoutLoggedFirst = true;
+        lastByteLogAt = now;
+        onLog?.('info', `응답 수신 시작 (${stdout.length} bytes)`);
+      } else if (now - lastByteLogAt > 4000) {
+        lastByteLogAt = now;
+        onLog?.('info', `응답 스트리밍 중... (${stdout.length} bytes)`);
+      }
     });
     proc.stderr?.on('data', (chunk) => {
-      stderr += String(chunk);
+      const s = stripAnsi(String(chunk));
+      stderr += s;
+      const cleanLine = s
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l.length > 0 && !l.startsWith('WARNING: This thread is configured'))
+        .slice(-1)[0];
+      const now = Date.now();
+      if (cleanLine && now - lastErrLogAt > 1500) {
+        lastErrLogAt = now;
+        const isWarn = /reconnect|capacity|retry|warn|rate|limit|429|error/i.test(cleanLine);
+        onLog?.(isWarn ? 'warn' : 'info', `CLI: ${cleanLine.slice(0, 220)}`);
+      }
     });
 
     proc.on('error', (err: NodeJS.ErrnoException) => {
@@ -484,12 +511,14 @@ export async function callProviderLlm(params: {
   systemPrompt: string;
   userPrompt: string;
   signal?: AbortSignal;
+  onLog?: (level: 'info' | 'warn' | 'error', msg: string) => void;
 }): Promise<string> {
   const row = getProviderRow(params.providerId) || getProviderRow('codex-default');
   if (!row) {
     throw new Error(`LLM 프로바이더를 찾을 수 없습니다: ${params.providerId}`);
   }
 
+  const startedAt = Date.now();
   const model = (params.modelOverride || row.default_model || '').trim();
   const effort = ['low', 'medium', 'high'].includes(String(params.effortOverride || row.effort))
     ? String(params.effortOverride || row.effort)
@@ -501,6 +530,8 @@ export async function callProviderLlm(params: {
   if (row.kind === 'openai_compat') {
     const baseUrl = (row.base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
     const apiKey = (row.api_key || '').trim() || getEffectiveOpenAiApiKey();
+    const useModel = model || 'gpt-4.1-mini';
+    params.onLog?.('info', `API 호출 시작: ${useModel} -> ${baseUrl}`);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
     };
@@ -508,37 +539,48 @@ export async function callProviderLlm(params: {
       headers.Authorization = `Bearer ${apiKey}`;
     }
 
-    const res = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers,
-      signal: params.signal,
-      body: JSON.stringify({
-        model: model || 'gpt-4.1-mini',
-        messages: [
-          { role: 'system', content: params.systemPrompt },
-          { role: 'user', content: params.userPrompt },
-        ],
-        temperature: 0.7,
-      }),
-    });
+    let res: globalThis.Response;
+    try {
+      res = await fetch(`${baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers,
+        signal: params.signal,
+        body: JSON.stringify({
+          model: useModel,
+          messages: [
+            { role: 'system', content: params.systemPrompt },
+            { role: 'user', content: params.userPrompt },
+          ],
+          temperature: 0.7,
+        }),
+      });
+    } catch (fetchErr) {
+      const msg = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+      params.onLog?.('error', `API 네트워크 오류: ${msg}`);
+      throw fetchErr;
+    }
 
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
     const data = (await res.json().catch(() => ({}))) as {
       choices?: Array<{ message?: { content?: string } }>;
       error?: { message?: string };
     };
     if (!res.ok) {
-      throw new Error(
-        `OpenAI 호환 API 오류 (${res.status}): ${data.error?.message || res.statusText}`
-      );
+      const errText = `OpenAI 호환 API 오류 (${res.status}): ${data.error?.message || res.statusText}`;
+      params.onLog?.('error', `${errText} (${elapsedSec}s)`);
+      throw new Error(errText);
     }
     const content = data.choices?.[0]?.message?.content;
     if (typeof content !== 'string' || !content.trim()) {
+      params.onLog?.('error', `API 응답 본문 비어 있음 (${elapsedSec}s)`);
       throw new Error('OpenAI 호환 API 응답 본문이 비어 있습니다.');
     }
+    params.onLog?.('info', `API 응답 완료: HTTP ${res.status} · ${elapsedSec}s · ${content.length}자`);
     return content;
   }
 
   if (row.kind === 'agy') {
+    params.onLog?.('info', `AGY CLI 호출 시작 (model=${model || 'CLI기본'}, effort=${effort})`);
     const args = [
       '-p',
       combinedPrompt,
@@ -556,20 +598,34 @@ export async function callProviderLlm(params: {
       args.push('--effort', effort);
     }
 
-    const res = await runCliProcess(AGY_CMD, args, getAgyEnv(), null, 120000, params.signal);
+    const res = await runCliProcess(
+      AGY_CMD,
+      args,
+      getAgyEnv(),
+      null,
+      120000,
+      params.signal,
+      params.onLog
+    );
+    const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
     if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
     if (res.notInstalled) {
+      params.onLog?.('error', 'AGY CLI 미설치');
       throw new Error('서버에 Antigravity CLI (agy)가 설치되어 있지 않습니다.');
     }
     if (res.code !== 0) {
       const msg = stripAnsi(`${res.stderr}\n${res.stdout}`).trim();
+      params.onLog?.('error', `AGY 실패 (exit ${res.code}, ${elapsedSec}s): ${msg.slice(0, 240)}`);
       throw new Error(`AGY 실행 오류: ${msg || `exit ${res.code}`}`);
     }
-    return parseAgyJsonOutput(res.stdout);
+    const out = parseAgyJsonOutput(res.stdout);
+    params.onLog?.('info', `AGY 완료 (${elapsedSec}s, ${out.length}자)`);
+    return out;
   }
 
   // Default: codex CLI
   const codexModel = model || 'gpt-6.2-sol';
+  params.onLog?.('info', `Codex CLI 호출 시작 (model=${codexModel}, effort=${effort})`);
   const args = [
     'exec',
     '--json',
@@ -590,15 +646,49 @@ export async function callProviderLlm(params: {
     { ...process.env, CODEX_HOME: CODEX_HOME_DIR },
     combinedPrompt,
     120000,
-    params.signal
+    params.signal,
+    params.onLog
   );
+  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
   if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
   if (res.notInstalled) {
+    params.onLog?.('error', 'Codex CLI 미설치');
     throw new Error('서버에 @openai/codex CLI가 설치되어 있지 않습니다.');
   }
   if (res.code !== 0) {
     const msg = stripAnsi(`${res.stderr}\n${res.stdout}`).trim();
+    params.onLog?.('error', `Codex 실패 (exit ${res.code}, ${elapsedSec}s): ${msg.slice(0, 240)}`);
     throw new Error(`Codex 실행 오류: ${msg || `exit ${res.code}`}`);
   }
-  return parseCodexJsonl(res.stdout);
+  const out = parseCodexJsonl(res.stdout);
+  params.onLog?.('info', `Codex 완료 (${elapsedSec}s, ${out.length}자)`);
+  return out;
+}
+
+export async function testProviderConnection(providerId: string): Promise<{
+  ok: boolean;
+  elapsedMs: number;
+  reply?: string;
+  error?: string;
+}> {
+  const start = Date.now();
+  try {
+    const reply = await callProviderLlm({
+      providerId,
+      systemPrompt: 'You are a connectivity test. Reply with exactly: OK',
+      userPrompt: 'Ping',
+      signal: AbortSignal.timeout(30000),
+    });
+    return {
+      ok: true,
+      elapsedMs: Date.now() - start,
+      reply: reply.trim().slice(0, 120),
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      elapsedMs: Date.now() - start,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
 }

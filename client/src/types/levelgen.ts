@@ -212,3 +212,11 @@ export interface EvolutionResult {
     topCategories: Array<{ name: string; count: number }>;
   };
 }
+
+export interface GenerationLogEntry {
+  ts: string;
+  level: 'info' | 'warn' | 'error';
+  candIdx?: number;
+  stage?: string;
+  message: string;
+}

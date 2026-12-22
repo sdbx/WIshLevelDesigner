@@ -12,6 +12,7 @@ import {
   Sparkles,
   Square,
   Star,
+  Terminal,
   ThumbsDown,
   ThumbsUp,
   Trash2,
@@ -23,6 +24,7 @@ import {
   deleteGenerationApi,
   evolveGenerationApi,
   fetchCandidates,
+  fetchGenerationLogs,
   fetchGenerations,
   fetchLevelGenDefaults,
   fetchProviders,
@@ -33,6 +35,7 @@ import type {
   CandidateRecord,
   CriticItem,
   DefaultPrompts,
+  GenerationLogEntry,
   GenerationRecord,
   LlmProviderRecord,
 } from '../../types/levelgen';
@@ -95,6 +98,9 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   const [evolving, setEvolving] = useState(false);
   const [evolveError, setEvolveError] = useState('');
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [logs, setLogs] = useState<GenerationLogEntry[]>([]);
+  const [showLogs, setShowLogs] = useState(false);
+  const logBottomRef = useRef<HTMLDivElement | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -131,25 +137,34 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   useEffect(() => {
     if (selectedGenId) {
       void refreshCandidates(selectedGenId);
+      void fetchGenerationLogs(selectedGenId)
+        .then(setLogs)
+        .catch(() => setLogs([]));
     } else {
       setCandidates([]);
       setSelectedCandId('');
+      setLogs([]);
     }
   }, [selectedGenId, refreshCandidates]);
 
   const activeGen = generations.find((g) => g.id === selectedGenId) || null;
   const activeCand = candidates.find((c) => c.id === selectedCandId) || null;
 
-  // Poll live progress while any generation is running
+  // Poll live progress & logs while any generation is running
   useEffect(() => {
     const anyRunning = generations.some((g) => g.status === 'running');
     if (!anyRunning) return;
+    setShowLogs(true);
     const pollTimer = window.setInterval(async () => {
       const gens = await fetchGenerations().catch(() => null);
       if (gens) setGenerations(gens);
       if (selectedGenId) {
-        const list = await fetchCandidates(selectedGenId).catch(() => null);
+        const [list, nextLogs] = await Promise.all([
+          fetchCandidates(selectedGenId).catch(() => null),
+          fetchGenerationLogs(selectedGenId).catch(() => null),
+        ]);
         if (list) setCandidates(list);
+        if (nextLogs) setLogs(nextLogs);
       }
     }, 1500);
     const tickTimer = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -158,6 +173,12 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
       clearInterval(tickTimer);
     };
   }, [generations, selectedGenId]);
+
+  useEffect(() => {
+    if (showLogs) {
+      logBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [logs.length, showLogs]);
 
   useEffect(() => {
     setSummaryDraft(activeCand?.humanSummary || '');
@@ -455,6 +476,19 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowLogs((v) => !v)}
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 cursor-pointer ${
+              showLogs
+                ? 'bg-slate-900 border-slate-900 text-white'
+                : 'bg-white border-[#d0d7de] text-[#1f2328] hover:bg-[#f3f4f6]'
+            }`}
+            title="실시간 LLM API / CLI 로그 보기"
+          >
+            <Terminal className="w-3.5 h-3.5" />
+            실시간 로그 ({logs.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setShowProviders(true)}
             className="px-2.5 py-1.5 rounded-lg border border-[#d0d7de] bg-white hover:bg-[#f3f4f6] text-xs font-medium flex items-center gap-1.5 cursor-pointer"
           >
@@ -485,6 +519,48 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
           </button>
         </div>
       </div>
+
+      {/* Live Execution Log Console */}
+      {showLogs && (
+        <div className="shrink-0 max-h-40 overflow-y-auto bg-[#0f172a] text-slate-100 border-b border-slate-700 px-3 py-2 font-mono text-[11px] leading-relaxed">
+          {logs.length === 0 ? (
+            <div className="text-slate-400">
+              아직 기록된 실행 로그가 없습니다. (새 세대 실행 시 API/CLI 호출·스트리밍·오류 내역이 여기에 실시간으로 찍힙니다. 서버 재시작 이전 로그는 초기화됩니다.)
+            </div>
+          ) : (
+            logs.map((entry, idx) => (
+              <div key={idx} className="flex items-start gap-2">
+                <span className="text-slate-500 shrink-0">
+                  {new Date(entry.ts).toLocaleTimeString('ko-KR', {
+                    hour12: false,
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                  })}
+                </span>
+                {entry.candIdx !== undefined && (
+                  <span className="text-purple-300 shrink-0">#{entry.candIdx}</span>
+                )}
+                {entry.stage && (
+                  <span className="text-cyan-300 shrink-0">[{entry.stage}]</span>
+                )}
+                <span
+                  className={`break-all whitespace-pre-wrap ${
+                    entry.level === 'error'
+                      ? 'text-rose-400 font-semibold'
+                      : entry.level === 'warn'
+                        ? 'text-amber-300'
+                        : 'text-slate-200'
+                  }`}
+                >
+                  {entry.message}
+                </span>
+              </div>
+            ))
+          )}
+          <div ref={logBottomRef} />
+        </div>
+      )}
 
       {/* Main Split: Left Candidate List + Right Review & Evolution */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
