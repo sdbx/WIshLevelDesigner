@@ -11,6 +11,7 @@ import {
   MessageSquarePlus,
   Minimize2,
   PanelLeft,
+  Play,
   Plus,
   RefreshCw,
   Send,
@@ -36,6 +37,7 @@ import {
   fetchLevelGenDefaults,
   fetchProviders,
   fetchSessions,
+  resumeGenerationApi,
   stopGenerationApi,
   updateCandidateApi,
 } from '../../lib/levelgenApi';
@@ -366,6 +368,15 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     await stopGenerationApi(activeGen.id);
     const gens = await fetchGenerations();
     setGenerations(gens);
+  };
+
+  const handleResumeGen = async () => {
+    if (!activeGen) return;
+    await resumeGenerationApi(activeGen.id);
+    const [sess, gens] = await Promise.all([fetchSessions(), fetchGenerations()]);
+    setSessions(sess);
+    setGenerations(gens);
+    void refreshCandidates(activeGen.id);
   };
 
   const handleDeleteGen = async () => {
@@ -1239,7 +1250,7 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                 {activeGen.completedCount}/{activeGen.targetCount} · 통과 {activeGen.passedCount}
                 {activeGen.failedCount > 0 ? ` · 실패 ${activeGen.failedCount}` : ''}
               </span>
-              {activeGen.status === 'running' && (
+              {activeGen.status === 'running' ? (
                 <button
                   type="button"
                   onClick={handleStopGen}
@@ -1248,6 +1259,23 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                   <Square className="w-2.5 h-2.5 fill-current" />
                   중단
                 </button>
+              ) : (
+                (() => {
+                  const doneOnly = Math.max(0, activeGen.completedCount - activeGen.failedCount);
+                  const remaining = Math.max(0, activeGen.targetCount - doneOnly);
+                  if (remaining <= 0) return null;
+                  return (
+                    <button
+                      type="button"
+                      onClick={handleResumeGen}
+                      className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-300 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      title="완료된 후보는 유지하고 미완료/실패한 후보만 이어서 다시 실행합니다"
+                    >
+                      <Play className="w-2.5 h-2.5 fill-current" />
+                      이어하기 ({remaining}건)
+                    </button>
+                  );
+                })()
               )}
               <button
                 type="button"
@@ -1567,8 +1595,20 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
               </p>
             </div>
           ) : activeCand.status === 'failed' ? (
-            <div className="m-4 p-5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900 space-y-2 overflow-y-auto">
-              <div className="font-bold text-base">후보 #{activeCand.idx} 생성 실패</div>
+            <div className="m-4 p-5 rounded-xl bg-rose-50 border border-rose-200 text-sm text-rose-900 space-y-3 overflow-y-auto">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="font-bold text-base">후보 #{activeCand.idx} 생성 실패</div>
+                {activeGen && activeGen.status !== 'running' && (
+                  <button
+                    type="button"
+                    onClick={handleResumeGen}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    실패/미완료 후보 다시 돌리기
+                  </button>
+                )}
+              </div>
               <pre className="whitespace-pre-wrap text-xs leading-relaxed font-mono bg-white p-3 rounded-lg border border-rose-200">
                 {activeCand.errorMessage}
               </pre>

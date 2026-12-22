@@ -192,6 +192,7 @@ interface GenerationRow {
   evolver_model: string;
   gm_provider_id?: string;
   gm_model?: string;
+  round_note?: string;
   designer_pool_json?: string;
   solver_pool_json?: string;
   critic_pool_json?: string;
@@ -285,27 +286,159 @@ function safeParseJson<T>(raw: string, fallback: T): T {
   }
 }
 
-export function clearStaleGenerations(): void {
-  const now = new Date().toISOString();
-  const affectedRows = db
-    .prepare(
-      `SELECT DISTINCT generation_id FROM level_gen_candidates WHERE status = 'running'`
-    )
-    .all() as unknown as Array<{ generation_id: string }>;
+export function resumeGenerationBatch(genId: string, reason = '이어서 실행'): {
+  resumed: boolean;
+  remainingCount: number;
+  generation: ReturnType<typeof listGenerations>[number] | null;
+} {
+  if (activeGenerations.has(genId)) {
+    return {
+      resumed: false,
+      remainingCount: 0,
+      generation: listGenerations().find((g) => g.id === genId) || null,
+    };
+  }
 
+  const genRow = db
+    .prepare('SELECT * FROM level_gen_generations WHERE id = ?')
+    .get(genId) as unknown as GenerationRow | undefined;
+  if (!genRow) {
+    throw new Error('이어서 실행할 세대를 찾을 수 없습니다.');
+  }
+
+  // Delete incomplete/failed candidate rows so they can be cleanly re-executed while keeping all `done` ones
   db.prepare(
-    `UPDATE level_gen_generations SET status = 'stopped' WHERE status = 'running'`
-  ).run();
+    `DELETE FROM level_gen_comments
+     WHERE candidate_id IN (
+       SELECT id FROM level_gen_candidates WHERE generation_id = ? AND status != 'done'
+     )`
+  ).run(genId);
+  db.prepare(
+    `DELETE FROM level_gen_candidates WHERE generation_id = ? AND status != 'done'`
+  ).run(genId);
+  refreshGenerationCounters(genId);
+
+  const doneRows = db
+    .prepare(
+      `SELECT idx, parent_candidate_id FROM level_gen_candidates WHERE generation_id = ? AND status = 'done'`
+    )
+    .all(genId) as unknown as Array<{ idx: number; parent_candidate_id: string | null }>;
+
+  const mode: 'fresh' | 'refine' = genRow.mode === 'refine' ? 'refine' : 'fresh';
+  const docIds = safeParseJson<string[]>(genRow.doc_ids_json || '[]', []).filter(Boolean);
+  const concurrency = Math.max(1, Math.min(8, Number(genRow.concurrency) || 2));
+  const roundNote = String(genRow.round_note || '').trim();
+
+  let remainingFreshIdxs: number[] = [];
+  let remainingSurvivors: ReturnType<typeof listCandidates> = [];
+
+  if (mode === 'refine' && genRow.parent_generation_id) {
+    const doneParentIds = new Set(doneRows.map((r) => r.parent_candidate_id).filter(Boolean));
+    remainingSurvivors = listCandidates(genRow.parent_generation_id)
+      .filter((c) => c.status === 'done' && c.decision === 'accepted' && !doneParentIds.has(c.id))
+      .sort((a, b) => a.idx - b.idx);
+  } else {
+    const doneIdxs = new Set(doneRows.map((r) => r.idx));
+    for (let i = 1; i <= genRow.target_count; i++) {
+      if (!doneIdxs.has(i)) remainingFreshIdxs.push(i);
+    }
+  }
+
+  const remainingCount = mode === 'refine' ? remainingSurvivors.length : remainingFreshIdxs.length;
+  if (remainingCount === 0) {
+    db.prepare(`UPDATE level_gen_generations SET status = 'completed' WHERE id = ?`).run(genId);
+    refreshGenerationCounters(genId);
+    return {
+      resumed: false,
+      remainingCount: 0,
+      generation: listGenerations().find((g) => g.id === genId) || null,
+    };
+  }
+
+  db.prepare(`UPDATE level_gen_generations SET status = 'running' WHERE id = ?`).run(genId);
+  const ac = new AbortController();
+  activeGenerations.set(genId, ac);
+  const dbBrief = buildWorkspaceDbBrief(docIds);
+  appendGenLog(
+    genId,
+    'info',
+    `${reason}: 기존 완료 ${doneRows.length}건 유지, 남은 ${remainingCount}건 이어서 실행 (동시 실행 ${concurrency})`
+  );
+
+  void (async () => {
+    let cursor = 0;
+    const worker = async () => {
+      while (!ac.signal.aborted) {
+        const pos = cursor++;
+        if (pos >= remainingCount) break;
+        if (mode === 'refine') {
+          await runRefineCandidatePipeline(
+            genRow,
+            remainingSurvivors[pos],
+            pos,
+            dbBrief,
+            roundNote,
+            ac.signal
+          );
+        } else {
+          await runSingleCandidatePipeline(genRow, remainingFreshIdxs[pos], dbBrief, ac.signal);
+        }
+      }
+    };
+
+    try {
+      const workers = Array.from({ length: Math.min(concurrency, remainingCount) }, () => worker());
+      await Promise.all(workers);
+      const finalStatus = ac.signal.aborted ? 'stopped' : 'completed';
+      appendGenLog(
+        genId,
+        finalStatus === 'stopped' ? 'warn' : 'info',
+        `Gen ${genRow.number} 이어하기 ${finalStatus === 'stopped' ? '중단됨' : '완료'}`
+      );
+      db.prepare('UPDATE level_gen_generations SET status = ? WHERE id = ?').run(
+        finalStatus,
+        genId
+      );
+    } finally {
+      activeGenerations.delete(genId);
+      refreshGenerationCounters(genId);
+    }
+  })();
+
+  return {
+    resumed: true,
+    remainingCount,
+    generation: listGenerations().find((g) => g.id === genId) || null,
+  };
+}
+
+export function clearStaleGenerations(): void {
+  const runningGens = db
+    .prepare(`SELECT id FROM level_gen_generations WHERE status = 'running'`)
+    .all() as unknown as Array<{ id: string }>;
+
+  // Clean up orphan running candidates in generations that are NOT marked running
+  const now = new Date().toISOString();
   db.prepare(
     `UPDATE level_gen_candidates
      SET status = 'failed',
-         error_message = '서버 재시작/배포로 인해 중단되었습니다. 새 세대를 시작해주세요.',
+         error_message = '서버 재시작으로 인해 중단되었습니다. [이어하기]를 눌러 재개할 수 있습니다.',
          updated_at = ?
-     WHERE status = 'running'`
+     WHERE status = 'running'
+       AND generation_id NOT IN (SELECT id FROM level_gen_generations WHERE status = 'running')`
   ).run(now);
 
-  for (const row of affectedRows) {
-    refreshGenerationCounters(row.generation_id);
+  if (runningGens.length > 0) {
+    setTimeout(() => {
+      for (const row of runningGens) {
+        try {
+          resumeGenerationBatch(row.id, '서버 재시작/배포 감지 — 자동 복구');
+        } catch (err) {
+          console.error('[LevelGen] Auto-resume failed for', row.id, err);
+          db.prepare(`UPDATE level_gen_generations SET status = 'stopped' WHERE id = ?`).run(row.id);
+        }
+      }
+    }, 2000);
   }
 }
 
@@ -645,7 +778,6 @@ async function runInteractiveSolverLoop(params: {
     providerId: gmSlot.providerId,
     modelOverride: gmSlot.model || undefined,
     temperature: 0.2,
-    timeoutMs: 120000,
     systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
     userPrompt: [
       '[레벨 기획서 — 플레이어에게 절대 비공개]',
@@ -694,7 +826,6 @@ async function runInteractiveSolverLoop(params: {
       providerId: solverSlot.providerId,
       modelOverride: solverSlot.model || undefined,
       temperature: 0.45,
-      timeoutMs: 150000,
       systemPrompt: playerSys,
       userPrompt: [
         ...historyLines,
@@ -729,7 +860,6 @@ async function runInteractiveSolverLoop(params: {
       providerId: gmSlot.providerId,
       modelOverride: gmSlot.model || undefined,
       temperature: 0.2,
-      timeoutMs: 120000,
       systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
       userPrompt: [
         '[레벨 기획서 — 플레이어에게 절대 비공개]',
@@ -1390,10 +1520,10 @@ export function startGenerationBatch(params: {
       solver_provider_id, solver_model,
       critic_provider_id, critic_model,
       evolver_provider_id, evolver_model,
-      gm_provider_id, gm_model,
+      gm_provider_id, gm_model, round_note,
       designer_pool_json, solver_pool_json, critic_pool_json, doc_ids_json,
       parent_generation_id, evolution_notes, created_by, created_at
-    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     genId,
     sessionId,
@@ -1414,6 +1544,7 @@ export function startGenerationBatch(params: {
     (params.evolverModel || cLead.model || '').trim(),
     (params.gmProviderId || '').trim(),
     (params.gmModel || '').trim(),
+    (params.roundNote || '').trim(),
     JSON.stringify(dPool),
     JSON.stringify(sPool),
     JSON.stringify(cPool),
@@ -1802,7 +1933,6 @@ export async function evolveGenerationPrompts(params: {
   const raw = await callProviderLlm({
     providerId: params.evolverProviderId || gen.evolver_provider_id || 'codex-default',
     modelOverride: params.evolverModel || gen.evolver_model || undefined,
-    timeoutMs: 300000,
     systemPrompt: evolverSys,
     userPrompt: evolverUser,
   });

@@ -155,6 +155,12 @@ export const stopGenerationApi = (id: string) =>
     method: 'POST',
   });
 
+export const resumeGenerationApi = (id: string) =>
+  lgFetch<{ resumed: boolean; remainingCount: number; generation: GenerationRecord | null }>(
+    `/api/levelgen/generations/${encodeURIComponent(id)}/resume`,
+    { method: 'POST' }
+  );
+
 export const fetchGenerationLogs = async (id: string) =>
   (
     await lgFetch<{ logs: GenerationLogEntry[] }>(

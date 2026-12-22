@@ -150,7 +150,7 @@ function runCliProcess(
   args: string[],
   env: NodeJS.ProcessEnv,
   stdinText: string | null,
-  timeoutMs: number,
+  timeoutMs: number | null,
   signal?: AbortSignal,
   onLog?: (level: 'info' | 'warn' | 'error', msg: string) => void
 ): Promise<{
@@ -176,7 +176,7 @@ function runCliProcess(
     });
 
     const cleanup = () => {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onAbort);
     };
 
@@ -206,14 +206,17 @@ function runCliProcess(
     }
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
-    const timer = setTimeout(() => {
-      stderr += `\nTimeout after ${timeoutMs}ms`;
-      onLog?.('error', `타임아웃 (${Math.round(timeoutMs / 1000)}초 초과)`);
-      try {
-        proc.kill('SIGKILL');
-      } catch {}
-      finish(-1, false);
-    }, timeoutMs);
+    const timer =
+      timeoutMs && timeoutMs > 0
+        ? setTimeout(() => {
+            stderr += `\nTimeout after ${timeoutMs}ms`;
+            onLog?.('error', `타임아웃 (${Math.round(timeoutMs / 1000)}초 초과)`);
+            try {
+              proc.kill('SIGKILL');
+            } catch {}
+            finish(-1, false);
+          }, timeoutMs)
+        : null;
 
     proc.stdout?.on('data', (chunk) => {
       const s = String(chunk);
@@ -613,8 +616,9 @@ export async function callProviderLlm(params: {
   }
 
   const startedAt = Date.now();
-  const timeoutMs = Math.max(30000, params.timeoutMs ?? 300000);
-  const printTimeoutSec = Math.max(20, Math.floor((timeoutMs - 10000) / 1000));
+  const timeoutMs = params.timeoutMs && params.timeoutMs > 0 ? params.timeoutMs : 0;
+  const printTimeoutArg =
+    timeoutMs > 0 ? `${Math.max(20, Math.floor((timeoutMs - 10000) / 1000))}s` : '0s';
   const model = (params.modelOverride || row.default_model || '').trim();
   const effort = ['low', 'medium', 'high'].includes(String(params.effortOverride || row.effort))
     ? String(params.effortOverride || row.effort)
@@ -692,7 +696,7 @@ export async function callProviderLlm(params: {
       '--disable-slash-commands',
       '--no-server',
       '--print-timeout',
-      `${printTimeoutSec}s`,
+      printTimeoutArg,
     ];
     if (model) {
       baseArgs.push('--model', model);

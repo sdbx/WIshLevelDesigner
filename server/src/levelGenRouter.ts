@@ -14,6 +14,7 @@ import {
   listCandidates,
   listGenerations,
   listSessions,
+  resumeGenerationBatch,
   startGenerationBatch,
   stopGenerationBatch,
   updateCandidate,
@@ -177,6 +178,15 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
 levelGenRouter.post('/generations/:id/stop', requireAuth, (req: AuthenticatedRequest, res: Response) => {
   const result = stopGenerationBatch(String(req.params.id || ''));
   res.json(result);
+});
+
+levelGenRouter.post('/generations/:id/resume', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const result = resumeGenerationBatch(String(req.params.id || ''), '사용자 수동 이어하기');
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : '이어하기 실패' });
+  }
 });
 
 levelGenRouter.get('/generations/:id/logs', requireAuth, (req: AuthenticatedRequest, res: Response) => {
