@@ -27,7 +27,6 @@ import {
   addCandidateCommentApi,
   deleteCandidateCommentApi,
   deleteGenerationApi,
-  evolveGenerationApi,
   fetchCandidates,
   fetchGenerationLogs,
   fetchGenerations,
@@ -72,14 +71,10 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
   const [showSidebar, setShowSidebar] = useState(true);
   const [viewMode, setViewMode] = useState<'3col' | 'focus'>('3col');
   const [focusPane, setFocusPane] = useState<PaneKey>('problem');
-  const [showEvolutionDrawer, setShowEvolutionDrawer] = useState(false);
   const [expandSummary, setExpandSummary] = useState(false);
 
   const [showProviders, setShowProviders] = useState(false);
   const [showNewGen, setShowNewGen] = useState(false);
-  const [newGenInitial, setNewGenInitial] = useState<
-    React.ComponentProps<typeof NewGenerationModal>['initial']
-  >(null);
   const [exportTarget, setExportTarget] = useState<CandidateRecord | null>(null);
 
   // Per-candidate editable summary/hof
@@ -100,15 +95,6 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
     text: string;
   } | null>(null);
   const studioRef = useRef<HTMLDivElement | null>(null);
-
-  // Next-gen evolution console
-  const [designerFeedback, setDesignerFeedback] = useState('');
-  const [solverFeedback, setSolverFeedback] = useState('');
-  const [criticFeedback, setCriticFeedback] = useState('');
-  const [nextGenCount, setNextGenCount] = useState(10);
-  const [nextGenConcurrency, setNextGenConcurrency] = useState(3);
-  const [evolving, setEvolving] = useState(false);
-  const [evolveError, setEvolveError] = useState('');
 
   // Live logs & timer
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -312,41 +298,6 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
           : c
       )
     );
-  };
-
-  const handleEvolve = async () => {
-    if (!activeGen) return;
-    setEvolving(true);
-    setEvolveError('');
-    try {
-      const res = await evolveGenerationApi(activeGen.id, {
-        designerFeedback,
-        solverFeedback,
-        criticFeedback,
-      });
-      setNewGenInitial({
-        designerPrompt: res.designerPrompt,
-        solverPrompt: res.solverPrompt,
-        criticPrompt: res.criticPrompt,
-        prevDesignerPrompt: activeGen.designerPrompt,
-        prevSolverPrompt: activeGen.solverPrompt,
-        prevCriticPrompt: activeGen.criticPrompt,
-        parentGenerationId: activeGen.id,
-        evolutionNotes: res.changeSummary,
-        targetCount: nextGenCount,
-        concurrency: nextGenConcurrency,
-        designerProviderId: activeGen.designerProviderId,
-        solverProviderId: activeGen.solverProviderId,
-        criticProviderId: activeGen.criticProviderId,
-        evolverProviderId: activeGen.evolverProviderId,
-      });
-      setShowEvolutionDrawer(false);
-      setShowNewGen(true);
-    } catch (err) {
-      setEvolveError(err instanceof Error ? err.message : '프롬프트 진화 실패');
-    } finally {
-      setEvolving(false);
-    }
   };
 
   const handleStopGen = async () => {
@@ -960,21 +911,6 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
             로그 ({logs.length})
           </button>
 
-          {activeGen && (
-            <button
-              type="button"
-              onClick={() => setShowEvolutionDrawer((v) => !v)}
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer ${
-                showEvolutionDrawer
-                  ? 'bg-purple-100 border-purple-400 text-purple-900'
-                  : 'bg-purple-50 border-purple-200 text-purple-700 hover:bg-purple-100'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              다음 세대 진화
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => setShowProviders(true)}
@@ -986,25 +922,20 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
           <button
             type="button"
-            onClick={() => {
-              setNewGenInitial(
-                activeGen
-                  ? {
-                      designerPrompt: activeGen.designerPrompt,
-                      solverPrompt: activeGen.solverPrompt,
-                      criticPrompt: activeGen.criticPrompt,
-                      designerProviderId: activeGen.designerProviderId,
-                      solverProviderId: activeGen.solverProviderId,
-                      criticProviderId: activeGen.criticProviderId,
-                      evolverProviderId: activeGen.evolverProviderId,
-                    }
-                  : null
-              );
-              setShowNewGen(true);
-            }}
+            onClick={() => setShowNewGen(true)}
             className="px-3 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
           >
-            <Plus className="w-3.5 h-3.5" />새 세대
+            {activeGen ? (
+              <>
+                <Sparkles className="w-3.5 h-3.5" />
+                다음 세대 / 진화
+              </>
+            ) : (
+              <>
+                <Plus className="w-3.5 h-3.5" />
+                새 세대
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -1405,96 +1336,6 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
         </main>
       </div>
 
-      {/* Toggleable Slide-Up Next-Generation Evolution Drawer */}
-      {showEvolutionDrawer && activeGen && (
-        <div className="shrink-0 bg-white border-t-2 border-purple-400 shadow-2xl px-5 py-4 space-y-3 text-xs z-30">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 font-bold text-sm text-purple-950">
-              <Sparkles className="w-4 h-4 text-purple-600" />
-              <span>다음 세대 (Gen {nextGenNumber}) 프롬프트 진화</span>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-[#475569]">
-              <span>인라인 댓글 {genStats.comments}</span>
-              <span>종합 메모 {genStats.summaries}</span>
-              <span>👍{genStats.up} / 👎{genStats.down}</span>
-              <span>우수작 {genStats.hof}</span>
-              {genStats.topCats.length > 0 && (
-                <span className="text-purple-700 font-semibold">
-                  Top 문제: {genStats.topCats.map(([n, c]) => `${n}(${c})`).join(', ')}
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowEvolutionDrawer(false)}
-                className="p-1 rounded hover:bg-[#f3f4f6] text-[#64748b] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <textarea
-              rows={3}
-              value={designerFeedback}
-              onChange={(e) => setDesignerFeedback(e.target.value)}
-              placeholder="제작기(Designer) 전체 피드백 (예: 단순 열쇠 퍼즐 금지, 2단계 이상 사고 강제)"
-              className="p-2.5 border border-[#d0d7de] rounded-xl text-[13px] leading-relaxed"
-            />
-            <textarea
-              rows={3}
-              value={solverFeedback}
-              onChange={(e) => setSolverFeedback(e.target.value)}
-              placeholder="풀이기(Solver) 전체 피드백 (예: 억지 추론은 엄격히 실패 처리)"
-              className="p-2.5 border border-[#d0d7de] rounded-xl text-[13px] leading-relaxed"
-            />
-            <textarea
-              rows={3}
-              value={criticFeedback}
-              onChange={(e) => setCriticFeedback(e.target.value)}
-              placeholder="평가기(Critic) 전체 피드백 (예: 분위기 점수보다 논리적 공정성 우선)"
-              className="p-2.5 border border-[#d0d7de] rounded-xl text-[13px] leading-relaxed"
-            />
-          </div>
-
-          {evolveError && <p className="text-rose-600 font-medium">{evolveError}</p>}
-
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-              생성 개수
-              <input
-                type="number"
-                min={1}
-                max={200}
-                value={nextGenCount}
-                onChange={(e) => setNextGenCount(Math.max(1, Math.min(200, Number(e.target.value) || 10)))}
-                className="w-16 px-2 py-1 border border-[#d0d7de] rounded text-center font-mono"
-              />
-            </label>
-            <label className="flex items-center gap-1.5 text-xs text-[#475569]">
-              동시 실행
-              <input
-                type="number"
-                min={1}
-                max={8}
-                value={nextGenConcurrency}
-                onChange={(e) => setNextGenConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 3)))}
-                className="w-14 px-2 py-1 border border-[#d0d7de] rounded text-center font-mono"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={evolving}
-              onClick={handleEvolve}
-              className="px-4 py-2 rounded-lg bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {evolving ? '프롬프트 진화 분석 중...' : '프롬프트 업그레이드 & 다음 세대 준비'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Floating Selection Comment Trigger */}
       {selectionPopup && !pendingComment && (
         <button
@@ -1565,14 +1406,11 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
         nextNumber={nextGenNumber}
         providers={providers}
         defaults={defaults}
-        initial={newGenInitial}
-        onClose={() => {
-          setShowNewGen(false);
-          setNewGenInitial(null);
-        }}
+        sourceGen={activeGen}
+        sourceStats={genStats}
+        onClose={() => setShowNewGen(false)}
         onStarted={(gen) => {
           setShowNewGen(false);
-          setNewGenInitial(null);
           setGenerations((prev) => [gen, ...prev]);
           setSelectedGenId(gen.id);
         }}

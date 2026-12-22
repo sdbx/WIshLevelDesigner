@@ -1,7 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, Plus, Rocket, Sparkles, Trash2, X } from 'lucide-react';
+import { FileText, Loader2, Plus, Rocket, Sparkles, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { fetchProviderModelsApi, startGenerationApi } from '../../lib/levelgenApi';
+import {
+  evolveGenerationApi,
+  fetchProviderModelsApi,
+  startGenerationApi,
+} from '../../lib/levelgenApi';
 import type {
   DefaultPrompts,
   GenerationRecord,
@@ -33,27 +37,22 @@ function loadSavedConfig(): SavedConfig {
   }
 }
 
+export interface SourceGenStats {
+  comments: number;
+  summaries: number;
+  up: number;
+  down: number;
+  hof: number;
+  topCats: Array<[string, number]>;
+}
+
 interface NewGenerationModalProps {
   open: boolean;
   nextNumber: number;
   providers: LlmProviderRecord[];
   defaults: DefaultPrompts | null;
-  initial?: {
-    designerPrompt: string;
-    solverPrompt: string;
-    criticPrompt: string;
-    prevDesignerPrompt?: string;
-    prevSolverPrompt?: string;
-    prevCriticPrompt?: string;
-    parentGenerationId?: string;
-    evolutionNotes?: string;
-    targetCount?: number;
-    concurrency?: number;
-    designerProviderId?: string;
-    solverProviderId?: string;
-    criticProviderId?: string;
-    evolverProviderId?: string;
-  } | null;
+  sourceGen?: GenerationRecord | null;
+  sourceStats?: SourceGenStats | null;
   onClose: () => void;
   onStarted: (gen: GenerationRecord) => void;
 }
@@ -63,7 +62,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   nextNumber,
   providers,
   defaults,
-  initial,
+  sourceGen,
+  sourceStats,
   onClose,
   onStarted,
 }) => {
@@ -83,6 +83,13 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   const [designerPrompt, setDesignerPrompt] = useState('');
   const [solverPrompt, setSolverPrompt] = useState('');
   const [criticPrompt, setCriticPrompt] = useState('');
+  const [designerFeedback, setDesignerFeedback] = useState('');
+  const [solverFeedback, setSolverFeedback] = useState('');
+  const [criticFeedback, setCriticFeedback] = useState('');
+  const [evolutionNotes, setEvolutionNotes] = useState('');
+  const [evolvedFromGenId, setEvolvedFromGenId] = useState<string | null>(null);
+  const [evolving, setEvolving] = useState(false);
+  const [evolveError, setEvolveError] = useState('');
   const [showDiff, setShowDiff] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
@@ -102,12 +109,12 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
       return [{ providerId: validProv(fbId), model: '' }];
     };
 
-    setTargetCount(initial?.targetCount ?? saved.targetCount ?? 10);
-    setConcurrency(initial?.concurrency ?? saved.concurrency ?? 3);
-    setDesignerPool(normalizePool(saved.designerPool, initial?.designerProviderId));
-    setSolverPool(normalizePool(saved.solverPool, initial?.solverProviderId));
-    setCriticPool(normalizePool(saved.criticPool, initial?.criticProviderId));
-    setEvolverProviderId(validProv(initial?.evolverProviderId || saved.evolverProviderId));
+    setTargetCount(saved.targetCount ?? 10);
+    setConcurrency(saved.concurrency ?? 3);
+    setDesignerPool(normalizePool(saved.designerPool, sourceGen?.designerProviderId));
+    setSolverPool(normalizePool(saved.solverPool, sourceGen?.solverProviderId));
+    setCriticPool(normalizePool(saved.criticPool, sourceGen?.criticProviderId));
+    setEvolverProviderId(validProv(saved.evolverProviderId || sourceGen?.evolverProviderId));
     setEvolverModel(saved.evolverModel || '');
     const allIdeaIds = ideaFiles.map((f) => f.id);
     setSelectedDocIds(
@@ -115,12 +122,19 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         ? saved.docIds.filter((id) => allIdeaIds.includes(id))
         : allIdeaIds
     );
-    setDesignerPrompt(initial?.designerPrompt ?? defaults?.designerPrompt ?? '');
-    setSolverPrompt(initial?.solverPrompt ?? defaults?.solverPrompt ?? '');
-    setCriticPrompt(initial?.criticPrompt ?? defaults?.criticPrompt ?? '');
-    setShowDiff(Boolean(initial?.parentGenerationId));
+    setDesignerPrompt(sourceGen?.designerPrompt ?? defaults?.designerPrompt ?? '');
+    setSolverPrompt(sourceGen?.solverPrompt ?? defaults?.solverPrompt ?? '');
+    setCriticPrompt(sourceGen?.criticPrompt ?? defaults?.criticPrompt ?? '');
+    setDesignerFeedback('');
+    setSolverFeedback('');
+    setCriticFeedback('');
+    setEvolutionNotes('');
+    setEvolvedFromGenId(null);
+    setEvolving(false);
+    setEvolveError('');
+    setShowDiff(false);
     setError('');
-  }, [open, initial, defaults, defaultProvId, providers]);
+  }, [open, sourceGen, defaults, defaultProvId, providers]);
 
   // Fetch live model presets for all providers once modal opens
   useEffect(() => {
@@ -145,6 +159,31 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
 
   const getKind = (providerId: string) =>
     providers.find((p) => p.id === providerId)?.kind || 'openai_compat';
+
+  const handleEvolveInPlace = async () => {
+    if (!sourceGen) return;
+    setEvolving(true);
+    setEvolveError('');
+    try {
+      const res = await evolveGenerationApi(sourceGen.id, {
+        designerFeedback,
+        solverFeedback,
+        criticFeedback,
+        evolverProviderId,
+        evolverModel: evolverModel || undefined,
+      });
+      setDesignerPrompt(res.designerPrompt);
+      setSolverPrompt(res.solverPrompt);
+      setCriticPrompt(res.criticPrompt);
+      setEvolutionNotes(res.changeSummary || '');
+      setEvolvedFromGenId(sourceGen.id);
+      setShowDiff(true);
+    } catch (err) {
+      setEvolveError(err instanceof Error ? err.message : '프롬프트 진화 실패');
+    } finally {
+      setEvolving(false);
+    }
+  };
 
   const handleStart = async () => {
     setStarting(true);
@@ -186,8 +225,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         solverPool,
         criticPool,
         docIds: selectedDocIds,
-        parentGenerationId: initial?.parentGenerationId || null,
-        evolutionNotes: initial?.evolutionNotes || '',
+        parentGenerationId: evolvedFromGenId || sourceGen?.id || null,
+        evolutionNotes,
       });
       onStarted(gen);
     } catch (err) {
@@ -277,8 +316,8 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         <div className="px-5 py-3.5 border-b border-[#e5e7eb] flex items-center justify-between bg-[#f8f9fa]">
           <div className="flex items-center gap-2 font-bold text-sm text-[#1f2328]">
             <Sparkles className="w-4 h-4 text-purple-600" />
-            {initial?.parentGenerationId
-              ? `Gen ${nextNumber} 진화 프롬프트 검토 & 양산 시작`
+            {sourceGen
+              ? `Gen ${nextNumber} 다음 세대 진화 & 양산`
               : `새 세대 (Gen ${nextNumber}) 양산 설정`}
           </div>
           <button
@@ -291,27 +330,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {initial?.evolutionNotes && (
-            <div className="rounded-xl border border-purple-200 bg-purple-50/60 p-3 text-xs text-purple-950 space-y-1">
-              <div className="font-bold flex items-center justify-between">
-                <span>프롬프트 진화 변경 요약</span>
-                {initial.prevDesignerPrompt && (
-                  <button
-                    type="button"
-                    onClick={() => setShowDiff((v) => !v)}
-                    className="text-[11px] font-semibold text-purple-700 underline cursor-pointer"
-                  >
-                    {showDiff ? '이전 프롬프트 비교 숨기기' : '이전 프롬프트 비교 보기'}
-                  </button>
-                )}
-              </div>
-              <p className="whitespace-pre-wrap text-[11px] leading-relaxed">
-                {initial.evolutionNotes}
-              </p>
-            </div>
-          )}
-
-          {/* Count & Concurrency */}
+          {/* 1. Count & Concurrency */}
           <div className="flex flex-wrap items-center gap-4 p-3 rounded-xl border border-[#e5e7eb] bg-[#fafbfc] text-xs">
             <div className="flex items-center gap-2">
               <span className="font-bold text-[#1f2328]">생성 개수</span>
@@ -442,44 +461,146 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
             </div>
           )}
 
-          {/* 3 Prompts */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
-            {[
-              {
-                label: '제작기 프롬프트 (Designer)',
-                val: designerPrompt,
-                set: setDesignerPrompt,
-                prev: initial?.prevDesignerPrompt,
-              },
-              {
-                label: '풀이기 프롬프트 (Solver)',
-                val: solverPrompt,
-                set: setSolverPrompt,
-                prev: initial?.prevSolverPrompt,
-              },
-              {
-                label: '평가기 프롬프트 (Critic)',
-                val: criticPrompt,
-                set: setCriticPrompt,
-                prev: initial?.prevCriticPrompt,
-              },
-            ].map((item) => (
-              <div key={item.label} className="space-y-1.5">
-                <div className="text-xs font-bold text-[#1f2328]">{item.label}</div>
-                {showDiff && item.prev && (
-                  <div className="max-h-24 overflow-y-auto p-2 rounded-lg bg-[#f6f8fa] border border-[#e5e7eb] text-[10px] text-[#656d76] whitespace-pre-wrap">
-                    <span className="font-bold text-slate-500 block mb-0.5">[이전 세대]</span>
-                    {item.prev}
+          {/* 4. Optional In-Place Prompt Evolution from Previous Generation */}
+          {sourceGen && (
+            <div className="rounded-xl border border-purple-300 bg-purple-50/50 p-4 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-purple-950 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-purple-600" />
+                  <span>Gen {sourceGen.number} 피드백으로 프롬프트 자동 진화 (선택)</span>
+                </div>
+                {sourceStats && (
+                  <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[#475569]">
+                    <span>댓글 {sourceStats.comments}</span>
+                    <span>메모 {sourceStats.summaries}</span>
+                    <span>👍{sourceStats.up} / 👎{sourceStats.down}</span>
+                    <span>우수작 {sourceStats.hof}</span>
+                    {sourceStats.topCats.length > 0 && (
+                      <span className="text-purple-700 font-semibold">
+                        Top 문제: {sourceStats.topCats.map(([n, c]) => `${n}(${c})`).join(', ')}
+                      </span>
+                    )}
                   </div>
                 )}
+              </div>
+
+              <p className="text-[11px] text-purple-900/80">
+                아래 지시사항을 비워두어도 Gen {sourceGen.number}의 사람 피드백과 LLM 평가·풀이기 결과를 자동으로 분석해 위 <strong>4. 진화기(Evolver)</strong> 모델로 아래 3개 프롬프트를 업그레이드합니다.
+              </p>
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5">
                 <textarea
-                  rows={7}
-                  value={item.val}
-                  onChange={(e) => item.set(e.target.value)}
-                  className="w-full p-2.5 text-xs border border-[#d0d7de] rounded-xl leading-relaxed focus:outline-none focus:ring-2 focus:ring-purple-400"
+                  rows={2}
+                  value={designerFeedback}
+                  onChange={(e) => setDesignerFeedback(e.target.value)}
+                  placeholder="제작기(Designer) 추가 지시 (선택)"
+                  className="p-2 border border-purple-200 bg-white rounded-lg text-xs leading-relaxed"
+                />
+                <textarea
+                  rows={2}
+                  value={solverFeedback}
+                  onChange={(e) => setSolverFeedback(e.target.value)}
+                  placeholder="풀이기(Solver) 추가 지시 (선택)"
+                  className="p-2 border border-purple-200 bg-white rounded-lg text-xs leading-relaxed"
+                />
+                <textarea
+                  rows={2}
+                  value={criticFeedback}
+                  onChange={(e) => setCriticFeedback(e.target.value)}
+                  placeholder="평가기(Critic) 추가 지시 (선택)"
+                  className="p-2 border border-purple-200 bg-white rounded-lg text-xs leading-relaxed"
                 />
               </div>
-            ))}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] text-rose-600 font-medium">
+                  {evolveError}
+                </div>
+                <button
+                  type="button"
+                  disabled={evolving || starting}
+                  onClick={handleEvolveInPlace}
+                  className="px-3.5 py-1.5 rounded-lg bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {evolving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5" />
+                  )}
+                  {evolving ? '진화 분석 중...' : 'AI 프롬프트 업그레이드 실행'}
+                </button>
+              </div>
+
+              {evolutionNotes && (
+                <div className="rounded-lg border border-purple-200 bg-white p-3 text-purple-950 space-y-1">
+                  <div className="font-bold flex items-center justify-between text-[11px]">
+                    <span>✓ 프롬프트 진화 적용됨 — 변경 요약</span>
+                    <button
+                      type="button"
+                      onClick={() => setShowDiff((v) => !v)}
+                      className="text-purple-700 underline cursor-pointer font-semibold"
+                    >
+                      {showDiff ? '이전 프롬프트 비교 숨기기' : '이전 프롬프트 비교 보기'}
+                    </button>
+                  </div>
+                  <p className="whitespace-pre-wrap text-[11px] leading-relaxed text-[#334155]">
+                    {evolutionNotes}
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 5. Prompts to Run */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-bold text-[#1f2328]">
+                실행할 3개 프롬프트 (제작기 / 풀이기 / 평가기)
+              </div>
+              {sourceGen && !evolutionNotes && (
+                <span className="text-[11px] text-[#64748b]">
+                  현재 Gen {sourceGen.number} 프롬프트가 기본 입력되어 있습니다.
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+              {[
+                {
+                  label: '제작기 프롬프트 (Designer)',
+                  val: designerPrompt,
+                  set: setDesignerPrompt,
+                  prev: sourceGen?.designerPrompt,
+                },
+                {
+                  label: '풀이기 프롬프트 (Solver)',
+                  val: solverPrompt,
+                  set: setSolverPrompt,
+                  prev: sourceGen?.solverPrompt,
+                },
+                {
+                  label: '평가기 프롬프트 (Critic)',
+                  val: criticPrompt,
+                  set: setCriticPrompt,
+                  prev: sourceGen?.criticPrompt,
+                },
+              ].map((item) => (
+                <div key={item.label} className="space-y-1.5">
+                  <div className="text-xs font-bold text-[#1f2328]">{item.label}</div>
+                  {showDiff && item.prev && (
+                    <div className="max-h-24 overflow-y-auto p-2 rounded-lg bg-[#f6f8fa] border border-[#e5e7eb] text-[10px] text-[#656d76] whitespace-pre-wrap">
+                      <span className="font-bold text-slate-500 block mb-0.5">[이전 세대 Gen {sourceGen?.number}]</span>
+                      {item.prev}
+                    </div>
+                  )}
+                  <textarea
+                    rows={7}
+                    value={item.val}
+                    onChange={(e) => item.set(e.target.value)}
+                    className="w-full p-2.5 text-xs border border-[#d0d7de] rounded-xl leading-relaxed focus:outline-none focus:ring-2 focus:ring-purple-400"
+                  />
+                </div>
+              ))}
+            </div>
           </div>
 
           {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
