@@ -23,11 +23,15 @@ ENV PORT=3001
 ENV DATA_DIR=/app/data
 ENV CODEX_HOME=/app/data/codex
 ENV AGY_HOME=/app/data/agy
+ENV PATH="/root/.local/bin:${PATH}"
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && apt-get install -y --no-install-recommends ca-certificates curl tar gzip \
     && rm -rf /var/lib/apt/lists/* \
-    && npm install -g @openai/codex
+    && npm install -g @openai/codex \
+    && (curl -fsSL https://antigravity.google/cli/install.sh | bash \
+        && ([ -f /root/.local/bin/agy ] && ln -sf /root/.local/bin/agy /usr/local/bin/agy || true) \
+        && agy --version)
 
 COPY --from=builder /app/server/package*.json ./server/
 COPY --from=builder /app/server/node_modules ./server/node_modules
