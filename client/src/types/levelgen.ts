@@ -126,9 +126,38 @@ export interface ProposedRoom {
   description?: string;
 }
 
+export interface SpecRoom {
+  name?: string;
+  layout?: string;
+  doors?: string[];
+}
+
+export interface SpecObject {
+  name?: string;
+  room?: string;
+  state?: string;
+  interactions?: string[];
+  hiddenLinks?: string[];
+}
+
 export interface DesignPayload {
   title?: string;
   concept?: string;
+  stageType?: string;
+  roomConcept?: string;
+  abilities?: string[];
+  unlock?: string | null;
+  coreGimmick?: string;
+  whyFun?: string;
+  rooms?: SpecRoom[];
+  objects?: SpecObject[];
+  goal?: string;
+  solution?: string[];
+  altSolutions?: string[];
+  newDb?: {
+    items?: Array<{ name?: string; description?: string; value?: number }>;
+    actions?: Array<{ name?: string; description?: string; category?: string }>;
+  };
   narrative?: string;
   clues?: string[];
   roomsSummary?: DesignRoomSummary[];
@@ -167,9 +196,20 @@ export interface SolverStep {
   result?: string;
 }
 
+export interface SolverTurn {
+  turn: number;
+  thought: string;
+  action: string;
+  impression?: string;
+  gmOutcome: string;
+  cleared?: boolean;
+}
+
 export interface SolverPayload {
   canSolveNaturally?: boolean;
   naturalnessReason?: string;
+  initialScene?: string;
+  turns?: SolverTurn[];
   steps?: SolverStep[];
   finalSolution?: string;
   frictionPoints?: string[];
@@ -185,9 +225,19 @@ export interface CriticItem {
   humanReply?: string;
 }
 
+export interface CriticBreakdown {
+  atmosphereAndNaturalness?: number;
+  funAndAha?: number;
+  playerDiscovery?: number;
+  implementability?: number;
+}
+
 export interface CriticPayload {
   score?: number;
+  breakdown?: CriticBreakdown;
+  verdict?: string;
   summary?: string;
+  naturalnessReview?: string;
   categories?: string[];
   critiques?: CriticItem[];
 }

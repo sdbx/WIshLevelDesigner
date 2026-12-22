@@ -471,10 +471,42 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div className={`${isFocused ? 'max-w-3xl mx-auto' : ''} space-y-5`}>
             <header className="space-y-1.5 pb-3 border-b border-[#f0f2f4]">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {activeCand.design.stageType && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                      activeCand.design.stageType.includes('해금')
+                        ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                        : 'bg-slate-100 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    {activeCand.design.stageType}
+                  </span>
+                )}
+                {(activeCand.design.abilities || []).length > 0 ? (
+                  (activeCand.design.abilities || []).map((ab, i) => (
+                    <span
+                      key={i}
+                      className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-semibold"
+                    >
+                      권한: {ab}
+                    </span>
+                  ))
+                ) : activeCand.design.objects ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-semibold">
+                    순수 기본 링크 (권한 없음)
+                  </span>
+                ) : null}
+              </div>
               <h2 className="text-lg font-bold text-[#111827] leading-snug">
                 {activeCand.title}
               </h2>
-              {activeCand.concept && (
+              {activeCand.design.roomConcept && (
+                <p className="text-xs font-medium text-[#475569]">
+                  {activeCand.design.roomConcept}
+                </p>
+              )}
+              {activeCand.concept && activeCand.concept !== activeCand.design.coreGimmick && (
                 <p className="text-sm text-[#4b5563] leading-relaxed">
                   {activeCand.concept}
                 </p>
@@ -498,45 +530,182 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
               )}
             </header>
 
-            <div className="text-[15px] leading-[1.85] text-[#1f2328] whitespace-pre-wrap">
-              {activeCand.design.narrative || activeCand.design.roomDescription}
-            </div>
+            {/* v11 Developer Spec Format */}
+            {Array.isArray(activeCand.design.objects) && activeCand.design.objects.length > 0 ? (
+              <div className="space-y-4">
+                {activeCand.design.unlock && (
+                  <div className="p-3.5 rounded-xl bg-purple-50 border border-purple-200 text-[13.5px] leading-relaxed text-purple-950">
+                    <span className="text-xs font-bold text-purple-800 block mb-0.5">
+                      챕터 핵심 해금 아이템
+                    </span>
+                    {activeCand.design.unlock}
+                  </div>
+                )}
 
-            {(activeCand.design.clues || []).length > 0 && (
-              <div className="p-4 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] space-y-2">
-                <h3 className="text-xs font-bold text-[#334155] uppercase tracking-wide">
-                  관찰 가능한 단서
-                </h3>
-                <ul className="list-disc pl-5 space-y-1.5 text-[13.5px] leading-[1.7] text-[#1f2328]">
-                  {(activeCand.design.clues || []).map((clue, i) => (
-                    <li key={i}>{clue}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
+                {(activeCand.design.coreGimmick || activeCand.design.whyFun) && (
+                  <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 space-y-1.5 text-[13.5px] leading-[1.7]">
+                    {activeCand.design.coreGimmick && (
+                      <div>
+                        <span className="text-xs font-bold text-blue-900 mr-1.5">핵심 발상</span>
+                        <span className="text-[#111827] font-medium">{activeCand.design.coreGimmick}</span>
+                      </div>
+                    )}
+                    {activeCand.design.whyFun && (
+                      <p className="text-[#334155] text-[13px]">{activeCand.design.whyFun}</p>
+                    )}
+                  </div>
+                )}
 
-            {(activeCand.design.roomsSummary || []).length > 0 && (
-              <div className="space-y-2">
-                <h3 className="text-xs font-bold text-[#334155]">구성 구역 / 방</h3>
-                <div className="space-y-2">
-                  {(activeCand.design.roomsSummary || []).map((rm, i) => (
+                {activeCand.design.goal && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[13px] text-emerald-950">
+                    <span className="font-bold mr-1.5">탈출 조건:</span>
+                    {activeCand.design.goal}
+                  </div>
+                )}
+
+                {(activeCand.design.rooms || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold text-[#334155]">방 배치 &amp; 시야선</h3>
+                    <div className="space-y-2">
+                      {(activeCand.design.rooms || []).map((rm, i) => (
+                        <div
+                          key={i}
+                          className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-[13.5px] leading-[1.65] space-y-1.5"
+                        >
+                          <div className="font-bold text-[#111827]">{rm.name || `방 ${i + 1}`}</div>
+                          {rm.layout && <p className="text-[#334155]">{rm.layout}</p>}
+                          {(rm.doors || []).length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {(rm.doors || []).map((d, di) => (
+                                <span
+                                  key={di}
+                                  className="px-2 py-0.5 rounded bg-white border border-[#cbd5e1] text-[11.5px] text-[#475569]"
+                                >
+                                  문 · {d}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-2.5">
+                  <h3 className="text-xs font-bold text-[#334155]">
+                    오브젝트 명세 ({activeCand.design.objects.length}개)
+                  </h3>
+                  {activeCand.design.objects.map((obj, oi) => (
                     <div
-                      key={i}
-                      className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-[13.5px] leading-[1.65]"
+                      key={oi}
+                      className="p-3.5 rounded-xl border border-[#d0d7de] bg-white space-y-2 text-[13.5px] leading-[1.65]"
                     >
-                      <div className="flex items-center gap-2 mb-1">
-                        <strong className="text-[#111827]">{rm.name || `구역 ${i + 1}`}</strong>
-                        {rm.role && (
-                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-medium">
-                            {rm.role}
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-[#111827]">{obj.name || `오브젝트 ${oi + 1}`}</strong>
+                        {obj.room && (
+                          <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 font-medium">
+                            {obj.room}
                           </span>
                         )}
                       </div>
-                      <p className="text-[#475569]">{rm.description}</p>
+                      {obj.state && (
+                        <div className="text-[13px] text-[#475569]">{obj.state}</div>
+                      )}
+                      {(obj.interactions || []).length > 0 && (
+                        <ul className="list-disc pl-5 space-y-1 text-[13px] text-[#1f2328]">
+                          {(obj.interactions || []).map((it, ii) => (
+                            <li key={ii}>{it}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {(obj.hiddenLinks || []).length > 0 && (
+                        <div className="pt-1.5 border-t border-[#f0f2f4] space-y-1">
+                          {(obj.hiddenLinks || []).map((lk, li) => (
+                            <div
+                              key={li}
+                              className="text-[11.5px] font-mono px-2.5 py-1 rounded bg-violet-50 text-violet-900 border border-violet-200"
+                            >
+                              엔진 링크: {lk}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
+
+                {((activeCand.design.solution || []).length > 0 ||
+                  (activeCand.design.altSolutions || []).length > 0) && (
+                  <details className="rounded-xl border border-[#e5e7eb] p-3.5 bg-[#fafbfc]" open>
+                    <summary className="text-xs font-bold text-[#374151] cursor-pointer select-none">
+                      정배 해법 &amp; 창발적 대안
+                    </summary>
+                    <div className="mt-2.5 space-y-2.5 text-[13.5px] leading-[1.7] text-[#1f2328]">
+                      {(activeCand.design.solution || []).length > 0 && (
+                        <ol className="list-decimal pl-5 space-y-1">
+                          {(activeCand.design.solution || []).map((s, i) => (
+                            <li key={i}>{s}</li>
+                          ))}
+                        </ol>
+                      )}
+                      {(activeCand.design.altSolutions || []).length > 0 && (
+                        <div className="pt-2 border-t border-[#e5e7eb] space-y-1">
+                          <div className="text-xs font-bold text-emerald-800">창발적 대안 해법</div>
+                          <ul className="list-disc pl-5 space-y-1 text-[13px] text-[#334155]">
+                            {(activeCand.design.altSolutions || []).map((a, i) => (
+                              <li key={i}>{a}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                )}
               </div>
+            ) : (
+              <>
+                <div className="text-[15px] leading-[1.85] text-[#1f2328] whitespace-pre-wrap">
+                  {activeCand.design.narrative || activeCand.design.roomDescription}
+                </div>
+
+                {(activeCand.design.clues || []).length > 0 && (
+                  <div className="p-4 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] space-y-2">
+                    <h3 className="text-xs font-bold text-[#334155] uppercase tracking-wide">
+                      관찰 가능한 단서
+                    </h3>
+                    <ul className="list-disc pl-5 space-y-1.5 text-[13.5px] leading-[1.7] text-[#1f2328]">
+                      {(activeCand.design.clues || []).map((clue, i) => (
+                        <li key={i}>{clue}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(activeCand.design.roomsSummary || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-xs font-bold text-[#334155]">구성 구역 / 방</h3>
+                    <div className="space-y-2">
+                      {(activeCand.design.roomsSummary || []).map((rm, i) => (
+                        <div
+                          key={i}
+                          className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-[13.5px] leading-[1.65]"
+                        >
+                          <div className="flex items-center gap-2 mb-1">
+                            <strong className="text-[#111827]">{rm.name || `구역 ${i + 1}`}</strong>
+                            {rm.role && (
+                              <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 font-medium">
+                                {rm.role}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[#475569]">{rm.description}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
             {/* Existing DB */}
@@ -662,40 +831,93 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div className={`${isFocused ? 'max-w-3xl mx-auto' : ''} space-y-4`}>
             {activeCand.solver.naturalnessReason && (
-              <div className="p-4 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-sm leading-[1.7] text-[#1f2328]">
-                <strong className="text-[#0f172a] block text-xs mb-1">자연스러움 판정 근거</strong>
+              <div className="p-3.5 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-sm leading-[1.7] text-[#1f2328]">
+                <strong className="text-[#0f172a] block text-xs mb-1">블라인드 플레이 결과</strong>
                 {activeCand.solver.naturalnessReason}
               </div>
             )}
 
-            <div className="space-y-3">
-              {(activeCand.solver.steps || []).map((st, idx) => (
-                <div
-                  key={idx}
-                  className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/30 space-y-2 text-[13.5px] leading-[1.7]"
-                >
-                  <div className="text-xs font-bold text-emerald-800">
-                    Step {st.stepNumber ?? idx + 1}
+            {activeCand.solver.initialScene && (
+              <div className="p-3.5 rounded-xl bg-slate-900 text-slate-100 text-[13px] leading-[1.7] space-y-1">
+                <div className="text-[11px] font-bold text-slate-400">0턴 GM 진입 묘사 (블라인드 시작 시점)</div>
+                <div className="whitespace-pre-wrap">{activeCand.solver.initialScene}</div>
+              </div>
+            )}
+
+            {Array.isArray(activeCand.solver.turns) && activeCand.solver.turns.length > 0 ? (
+              <div className="space-y-3">
+                {activeCand.solver.turns.map((tr, idx) => (
+                  <div
+                    key={idx}
+                    className={`p-4 rounded-xl border space-y-2 text-[13.5px] leading-[1.7] ${
+                      tr.cleared
+                        ? 'border-emerald-400 bg-emerald-50/50'
+                        : 'border-emerald-200 bg-emerald-50/20'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-emerald-900">
+                        Turn {tr.turn ?? idx + 1}
+                      </span>
+                      {tr.cleared && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                          탈출 성공
+                        </span>
+                      )}
+                    </div>
+                    {tr.thought && (
+                      <div>
+                        <span className="font-bold text-indigo-700 mr-1.5">생각</span>
+                        <span className="text-[#1f2328]">{tr.thought}</span>
+                      </div>
+                    )}
+                    <div>
+                      <span className="font-bold text-emerald-800 mr-1.5">행동</span>
+                      <span className="text-[#111827] font-medium">{tr.action}</span>
+                    </div>
+                    {tr.impression && tr.impression !== '없음' && (
+                      <div className="px-2.5 py-1.5 rounded-lg bg-amber-50/80 border border-amber-200 text-[12.5px] text-amber-950">
+                        <span className="font-bold mr-1">체감:</span>
+                        {tr.impression}
+                      </div>
+                    )}
+                    <div className="pt-1.5 border-t border-emerald-200/70 text-[#334155]">
+                      <span className="font-bold text-slate-700 mr-1.5">GM 판정</span>
+                      {tr.gmOutcome}
+                    </div>
                   </div>
-                  <div>
-                    <span className="font-bold text-slate-700 mr-1.5">단서</span>
-                    <span className="text-[#1f2328]">{st.observedCue}</span>
+                ))}
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {(activeCand.solver.steps || []).map((st, idx) => (
+                  <div
+                    key={idx}
+                    className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/30 space-y-2 text-[13.5px] leading-[1.7]"
+                  >
+                    <div className="text-xs font-bold text-emerald-800">
+                      Step {st.stepNumber ?? idx + 1}
+                    </div>
+                    <div>
+                      <span className="font-bold text-slate-700 mr-1.5">단서</span>
+                      <span className="text-[#1f2328]">{st.observedCue}</span>
+                    </div>
+                    <div>
+                      <span className="font-bold text-indigo-700 mr-1.5">사고</span>
+                      <span className="text-[#1f2328]">{st.thoughtProcess}</span>
+                    </div>
+                    <div>
+                      <span className="font-bold text-emerald-700 mr-1.5">행동</span>
+                      <span className="text-[#1f2328]">{st.actionTaken}</span>
+                    </div>
+                    <div className="pt-1 border-t border-emerald-200/70 text-[#475569]">
+                      <span className="font-bold text-slate-600 mr-1.5">결과</span>
+                      {st.result}
+                    </div>
                   </div>
-                  <div>
-                    <span className="font-bold text-indigo-700 mr-1.5">사고</span>
-                    <span className="text-[#1f2328]">{st.thoughtProcess}</span>
-                  </div>
-                  <div>
-                    <span className="font-bold text-emerald-700 mr-1.5">행동</span>
-                    <span className="text-[#1f2328]">{st.actionTaken}</span>
-                  </div>
-                  <div className="pt-1 border-t border-emerald-200/70 text-[#475569]">
-                    <span className="font-bold text-slate-600 mr-1.5">결과</span>
-                    {st.result}
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
 
             {activeCand.solver.finalSolution && (
               <div className="p-4 rounded-xl bg-blue-50/70 border border-blue-200 text-sm leading-[1.75] text-[#1f2328]">
@@ -753,6 +975,54 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
 
         <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4">
           <div className={`${isFocused ? 'max-w-3xl mx-auto' : ''} space-y-4`}>
+            {activeCand.critic.verdict && (
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold border ${
+                    activeCand.critic.verdict.includes('채용')
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : activeCand.critic.verdict.includes('다듬기')
+                        ? 'bg-amber-50 text-amber-900 border-amber-300'
+                        : 'bg-rose-50 text-rose-800 border-rose-300'
+                  }`}
+                >
+                  판정: {activeCand.critic.verdict}
+                </span>
+              </div>
+            )}
+
+            {activeCand.critic.breakdown && (
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                {[
+                  ['일상·분위기', activeCand.critic.breakdown.atmosphereAndNaturalness],
+                  ['재미·아하', activeCand.critic.breakdown.funAndAha],
+                  ['인지 개연성', activeCand.critic.breakdown.playerDiscovery],
+                  ['3D 구현성', activeCand.critic.breakdown.implementability],
+                ].map(([label, val]) => {
+                  const num = Number(val ?? 0);
+                  return (
+                    <div
+                      key={String(label)}
+                      className="p-2.5 rounded-lg bg-[#f8fafc] border border-[#e2e8f0] space-y-1"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#334155]">{label}</span>
+                        <span className="font-mono font-bold text-[#0f172a]">{num}/25</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-[#e2e8f0] overflow-hidden">
+                        <div
+                          className={`h-full ${
+                            num >= 20 ? 'bg-emerald-500' : num >= 14 ? 'bg-amber-500' : 'bg-rose-500'
+                          }`}
+                          style={{ width: `${Math.min(100, Math.round((num / 25) * 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
             {(activeCand.categories || []).length > 0 && (
               <div className="flex flex-wrap gap-1.5">
                 {(activeCand.categories || []).map((cat) => (
@@ -769,6 +1039,15 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
             {activeCand.critic.summary && (
               <div className="p-4 rounded-xl bg-[#f8fafc] border border-[#e2e8f0] text-sm leading-[1.75] text-[#1f2328]">
                 {activeCand.critic.summary}
+              </div>
+            )}
+
+            {activeCand.critic.naturalnessReview && (
+              <div className="p-4 rounded-xl bg-indigo-50/60 border border-indigo-200 text-[13.5px] leading-[1.7] text-indigo-950 space-y-1">
+                <strong className="text-xs text-indigo-900 block">
+                  분위기 · 스토리 · 일상 자연스러움 진단
+                </strong>
+                <div className="whitespace-pre-wrap">{activeCand.critic.naturalnessReview}</div>
               </div>
             )}
 

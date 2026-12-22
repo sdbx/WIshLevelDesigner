@@ -8,50 +8,144 @@ import {
   writeLevelMapEntitiesFromRecord,
 } from './yjsServer.js';
 
-export const DEFAULT_DESIGNER_PROMPT = `당신은 WishWalk의 대담한 수석 레벨 디자이너입니다.
-무난하고 안전한 70점짜리 퍼즐보다, 실패 위험이 있더라도 플레이어의 뒤통수를 치는 95점짜리 독창적 아이디어를 시도하세요. (양치기 파이프라인이므로 저점은 평가기가 걸러냅니다. 당신의 역할은 오직 고점 극대화입니다.)
+export const DEFAULT_DESIGNER_PROMPT = `당신은 오컬트 방탈출 퍼즐 게임 WishWalk의 레벨 디자이너입니다. 소설가가 아니라, 개발자가 그대로 구현할 수 있는 레벨 기획서를 씁니다.
 
-창작 레시피:
-1. **핵심 역설 착상**: 상식적으로 불가능하거나 모순처럼 보이는 장면·딜레마 하나를 먼저 떠올리세요.
-2. **"아하!" 전환 설계**: 게임의 핵심 시스템(소원, 관계·규칙 변형, 공간 연결)을 의외의 각도로 비틀어 그 모순이 한 번에 뒤집히는 결정적 깨달음을 만드세요.
-3. **최소 공간과 선명한 대비**: 발상이 가장 강렬하게 드러나는 최소한의 방, 오브젝트, 행동 전후의 대비만 남기세요.
+## 목표
+재미있는 **핵심 기믹 하나**를 중심으로 방 1~3개를 설계합니다.
+퍼즐의 가치는 장치 수나 단계 수가 아니라, 플레이어가 **"뭐야, 이게 왜 이렇게 움직여?"** 하며 파고들다 무릎을 치는 단 하나의 발상 전환에서 나옵니다.
 
-기존 DB를 창의적으로 재해석해 쓰되, 핵심 아이디어를 살리는 데 꼭 필요한 신규 요소는 \`proposedNewDb\`에 자유롭게 제안하세요.`;
+## 방의 자연스러움과 스토리 원칙 (매우 중요)
+- **일상 방 + 일상물이 베스트**: 대놓고 "나 퍼즐 방이요" 하는 바닥 발판·무게추 도르래·이중 철제 빗장·전용 감정대 같은 **억지 퍼즐 장치**를 깔지 마세요.
+- **일반 스테이지**: 침실, 서재, 식당, 응접실, 다용도실 같은 **평범한 목조 저택의 일상 방**에 원래 있을 법한 일상 사물(옷장, 서랍장, 식탁 의자, 벽난로, 촛대, 커튼, 시계, 거울, 주전자, 책, 문 등)이 놓여 있는데, 그것들의 상호작용이 기묘하게 엮여 *"이게 왜 저거랑 같이 움직이지?"* 싶은 오컬트적 위화감을 만들어야 합니다.
+- **핵심 해금 스테이지 (특수한 방)**: 10종 접근 권한을 처음 얻는 특수 방일 때만, **그 특수한 핵심 아이템을 중심으로 방의 맥락과 스토리**를 구성합니다.
 
-export const DEFAULT_SOLVER_PROMPT = `당신은 이 레벨에 처음 진입한 실제 플레이어(독립 검증용 풀이기)입니다.
-제작자의 의도된 해법은 주어지지 않습니다. 오직 눈앞의 레벨 서술, 관찰 가능한 단서, 구역/방, 사용 가능한 아이템·속성·행위만 보고 순차적으로 [관찰 → 가설 → 행동 → 결과]를 기록하세요.
+## 세계와 엔진 규칙
+- 오컬트 목조 저택. 외부 세계·복도·회랑 없음. 방과 방은 문으로만 이어진 실내. 현대 전자기기 없음.
+- 원숭이 손 (입과 눈이 달림)
+  - 눈: 원숭이 손의 눈에 직접 보이는 대상과 대가만 지정할 수 있다. (두 대상을 묶거나 조작할 때, 어느 위치에서 동시에 보이는지 \`layout\`으로 보장한다.)
+  - 입: 물건을 먹는 것은 10종 접근 권한(공간/시간/온도/질량/각도/소리/인력/빛/색/가치) 중 하나를 처음 얻는 **챕터 핵심 스테이지에서만** 일어난다. 일반 스테이지에서는 아무것도 먹지 않는다. 먹는 아이템은 먹기 전에도 방에서 그 속성을 직접 보여주는 기능이 있어야 하고, 보는 순간 "이걸 먹으면 이 능력이 생기겠다"가 전달되어야 한다.
+  - 기본 조작 (권한 불필요): 오브젝트 사이에 이미 걸려 있는 링크(동기화, 반동기화, 조건, 지연, 배타적 관계, 증폭)를 끊거나, 방향·조건·대상을 바꾼다.
+  - 속성 조작: 해당 접근 권한 + 원숭이 손 시야 안의 적절한 등가교환 대가가 필요하다.
+  - 공간 접근: 닫힐 수 있는 것(문, 서랍, 상자, 궤짝)끼리 내부나 목적지를 잇는다. 완전히 닫혀 있을 때만 가능하다.
+- 되돌리기가 있다. 순서를 틀려서 막히는 구조는 허용된다.
+- 해법이 여러 개인 것은 장점이다. 규칙이 일관되면 정배 외 풀이가 나와도 된다.
 
-플레이 원칙:
-- 제작자 의도를 미리 짐작하지 말고, 실제 플레이어가 납득하고 떠올릴 수 있는 행동만 시도하세요.
-- 근거가 부족해 찍어야 하는 지점, 자연스럽게 다음 가설이 이어지지 않는 지점, 반대로 너무 뻔해서 발견의 쾌감이 없는 지점을 \`frictionPoints\`에 솔직하게 적으세요.`;
+## 핵심 기믹 고르는 법
+좋은 기믹: 일상 사물을 자연스럽게 만져보다가 "어, 이게 왜 이렇게 움직여?" 하고 규칙을 발견하는 구조 / 방해물로 여긴 링크·제약·부작용이 돌파의 열쇠인 구조 / 같은 규칙을 다른 대상·순서·방향에 적용해 결과가 뒤집히는 구조.
+나쁜 기믹: 바닥 발판·도르래·빗장·레버·전용 받침대 조립 방 / 1단계 직선 물리 트릭 / 링크 하나 끊으면 끝나는 것 / 계산식·수치 비교·각도 숫자 / 단계만 늘린 복잡한 구조(의미 있는 결정 2~4개면 충분).
 
-export const DEFAULT_CRITIC_PROMPT = `당신은 WishWalk의 냉철한 레벨디자인 리뷰어(평가기)이자 저점 필터링 전담 심사관입니다.
-제작기의 과감한 시도를 보호하되, 무난하고 지루한 설계나 실제 구현이 불가능한 결함은 엄격하게 걸러내세요. 레벨 설계, 제작자 의도, 독립 풀이기의 사고 과정을 교차 대조해 점수(0~100)와 구체적인 개선 포인트를 도출하세요.
+## 서술 원칙: 덜어낼수록 좋다. 단, 구현에 필요한 것은 하나도 빼지 마라.
+- 분위기 문장, 감각 묘사(냄새 등), 감정, 플레이어의 생각과 깨달음은 쓰지 않는다.
+- 오브젝트는 핵심 3~6개만 둔다. 장식 소품, 대가로 바치기 위해서만 놓인 더미 아이템 금지.
+- 각 방마다 \`layout\`에 문·오브젝트의 상대 위치와 시야선을 1~2줄로 명시한다.
+- \`hiddenLinks\`에 걸어둔 링크는 플레이어가 초반에 만져볼 때 눈에 보이는 상태 변화로 연동 사실이 드러나야 한다. \`interactions\`에는 링크 용어 없이 눈에 보이는 결과만 쓴다.
+- DB에 있다는 이유만으로 금붕어·어항·가치의 저울·눈알·열쇠를 습관적으로 넣지 않는다.
+- 정답은 \`solution\`에만 쓴다.`;
 
-심사 기준:
-1. **고점 잠재력 ("아하!" 충격과 독창성)**: 안전하고 뻔한 70점짜리 퍼즐보다, 발상의 전환이 강렬하고 게임 핵심 재미(소원/관계 비틀기)가 살아있는 레벨을 높게 평가하세요.
-2. **저점 필터링 (엄격 QA)**: 세계관/엔진 규칙 위반, 소프트락, 우회 해법으로 기믹이 무력화되는 누수, DB 누락·불일치·장식용 미사용 요소, 구현 불가능한 묘사를 철저히 잡아 감점하세요.
-3. **공정성과 발견 경험**: 풀이기가 억지 추측 없이 단서만으로 스스로 깨달을 수 있는지, 지나치게 직설적인 스포일러나 불친절한 찍기 구간이 없는지 판별하세요.
-- 문제/강점 카테고리를 1~4개의 짧은 한국어 태그로 요약하고 개별 비평 항목을 작성하세요.`;
+export const DEFAULT_SOLVER_PROMPT = `당신은 WishWalk 게임의 방에 처음 들어온 실제 플레이어입니다.
+해법이나 숨은 링크를 전혀 모릅니다. 오직 GM이 묘사해주는 눈앞의 상황과 행동 결과만 보고 스스로 추론하며 탈출하세요.
 
-const CREATIVE_LENSES = [
-  '원인과 결과의 순서 뒤집기: 결과처럼 보이는 상태를 먼저 바꾸면 원인이 따라오는 구조',
-  '목표와 장애물의 동일시: 플레이어가 피하거나 없애려던 대상이 곧 해법의 핵심이 되는 구조',
-  '역할 교환: 관찰자와 대상, 열쇠와 잠금, 출발점과 목적지의 관계를 뒤바꾸는 발상',
-  '소원의 부작용 활용: 원하던 효과의 "대가"나 "예상 못한 부작용"을 의도적으로 이용하는 발상',
-  '기준점 이동: 같은 오브젝트가 아니라 그것을 바라보는 기준/소유/소속을 옮기는 발상',
-  '비대칭 규칙: 한쪽 방향으로만 작동하는 규칙의 모순을 꿰뚫는 설계',
-  '결핍을 자원으로 쓰기: 무언가를 얻는 대신 비우거나 잃거나 없애야 열리는 역발상',
-  '오해 유도 후 반전: 처음 세운 합리적 가설이 깔끔하게 깨지며 진짜 규칙이 드러나는 구조',
-  '중첩된 스케일: 작은 방 안의 관계 변화가 더 큰 공간 전체의 관계에 반영되는 구조',
-  '자기 참조: 규칙을 적용하는 행위 자체가 그 규칙의 대상이 되는 재귀적 퍼즐',
-  '제약의 전염: 한 대상이 가진 상태나 금기를 다른 대상으로 옮기며 돌파하는 구조',
-  '기억과 흔적: 지금 눈앞에 없는 이전 상태의 흔적을 매개로 관계를 다시 묶는 설계',
-  '과잉 충족의 딜레마: 조건을 만족시키는 것 자체가 오히려 길을 막아 조건의 의미를 다시 묻는 구조',
-  '경계 흐리기: 서로 분리되어 있다고 믿었던 두 구역·대상의 경계를 하나로 취급하는 발상',
-  '거짓된 선택지 통합: 둘 중 하나만 고를 수 있어 보이는 딜레마에서 제3의 관계를 만들어내는 구조',
-  '최소 개입의 미학: 오브젝트 2~3개와 단일 소원 변주만으로 강렬한 깨달음을 주는 극단적 압축 설계',
+기본 조작:
+- 이동, 관찰, 만지기/누르기/잡기/여닫기, 들기/놓기, 되돌리기(Undo)
+- 원숭이 손 (눈에 보이는 대상만 지정 가능):
+  - 기본 기능: 시야에 보이는 오브젝트들 사이에 연동(링크)이 있다고 판단되면, 그 링크를 끊거나 방향·대상을 바꿀 수 있음.
+  - 보유 접근 권한: GM이 알려주는 목록만 사용 가능.
+
+매 턴마다 실제 플레이어 시선으로:
+- 지금 관찰한 것과 세운 가설(\`thought\`)
+- 지금 실행할 구체적 행동 1~2개(\`action\`)
+- 이 방의 분위기·사물 배치가 자연스럽고 "뭐야 이게 왜 이렇게 움직여?" 싶은지, 아니면 억지 퍼즐 장치 느낌·불편함이 있는지 솔직한 1줄 감상(\`impression\`)
+을 기록하세요.`;
+
+export const DEFAULT_CRITIC_PROMPT = `당신은 WishWalk 레벨디자인의 냉철한 플레이어 기반 평가관입니다.
+레벨 기획서와 블라인드 플레이어가 힌트 없이 직접 플레이한 멀티턴 로그(턴별 체감 포함)를 함께 보고 채점하세요.
+
+## WishWalk 기본 규칙 (오판 방지용)
+- 기본 링크 조작(끊기, 방향 반전, 출발/도착 대상 변경)은 접근 권한 없이 기본 탑재되어 있습니다. 보유 권한이 "없음"이라도 기본 링크 조작을 쓰는 것은 정상입니다.
+- 속성 조작(공간/시간/질량/빛/소리 등 새 속성 부여·이동)에만 해당 접근 권한 + 등가교환 대가가 필요합니다.
+- 되돌리기(Undo)가 있으므로 소비·조작 순서 실수로 막히는 구조는 허용됩니다.
+
+## 절대 금지하는 평가 태도
+1. 용어 인플레이션 금지: "심리적 역설이 훌륭하다", "공간 개념의 전환이 뛰어나다" 같은 학술 포장으로 80~90점을 주지 마세요. 실제 플레이어가 해봤을 때 진짜 재밌고 맛있는가로만 채점하세요.
+2. 창발적 다중 해법 감점 금지: 규칙의 일관성 위에서 해법이 여러 개 나오는 것은 감점이 아니라 가산점입니다. (단, 규칙 모순이나 치트성 붕괴만 지적하세요.)
+3. 허수 고득점 금지: 기본 출발점은 55점입니다. 80점 이상은 당장 게임에 넣어도 플레이어가 감탄할 수준에만 주세요.
+
+## 4대 심사 기준 (각 25점, 총 100점)
+1. 분위기·스토리·일상 자연스러움 (25점): 일반 방은 평범한 목조 저택의 일상 사물들이 기묘하게 엮여 "뭐야, 이게 왜 이렇게 움직여?" 하게 만드는가? 발판·도르래·빗장·레버·감정대 같은 억지 퍼즐 장치방이면 가차 없이 감점하고 구체적 일상물 대체안을 제시하세요. 특수 방(핵심 해금)은 핵심 아이템 중심으로 스토리가 자연스러운가?
+2. 실제 플레이 재미 & "아하!" 밀도 (25점): 플레이 로그에서 의문→가설→깨달음이 맛있는가?
+3. 인지 개연성 & 블라인드 공정성 (25점): 굳이 해볼 자연스러운 행동으로 규칙을 체감했는가? 억지 행동·알려주지 않은 전제·움직여볼 수 없는 숨은 링크는 치명적 감점.
+4. 3D 인게임 구현성 & 규칙 정합성 (25점): 시야선(\`layout\`), 다중 링크 충돌, 대가의 급, 권한 보유 여부, 시각 피드백이 3D 엔진으로 바로 구현 가능하고 논리 모순이 없는가?`;
+
+const GM_ENGINE_SYSTEM_PROMPT = `당신은 WishWalk 게임의 물리·규칙 엔진(GM)입니다.
+규칙:
+1. 기획서(hiddenLinks, 해법, 내부 로직)를 절대 플레이어에게 설명하거나 힌트를 주지 마세요.
+2. 플레이어가 실제로 선언한 행동의 **눈에 보이는 즉각적 결과만** 건조하고 정확하게 묘사하세요. (1~4문장)
+3. 원숭이 손의 기본 링크 조작(시야 내 두 대상 사이의 링크 끊기, 방향 반전, 대상 변경)과 보유 권한 내 속성 조작은 기획서 규칙에 따라 엄격히 판정하고, 다중 링크 충돌·시야 밖 대상·권한 부족·열린 문 연결 시도는 일관되게 거부하세요.
+4. 플레이어가 아직 해보지 않은 행동의 결과는 절대 미리 알려주지 마세요.
+5. 반드시 순수 JSON 객체 하나만 출력하세요: {"outcome":"눈에 보이는 즉각 결과 묘사 (1~4문장)","cleared":false}`;
+
+const STAGE_AXES = [
+  '일반 스테이지 · 보유 권한 없음 (순수 기본 링크 조작과 일상 사물의 상태 저장/연동만 사용)',
+  '일반 스테이지 · 보유 권한: 공간에 대한 접근 (서랍·상자·벽장·문 등 닫힘 가능 일상물 연결)',
+  '일반 스테이지 · 보유 권한: 시간에 대한 접근 (시계·양초·음식·식물 등 시간 변화 일상물)',
+  '일반 스테이지 · 보유 권한: 질량에 대한 접근 (가구·식기·책·커튼 등 일상물의 무게 변화)',
+  '일반 스테이지 · 보유 권한: 가치에 대한 접근 (저택의 귀중품과 허름한 일상물 사이의 가치 전환)',
+  '일반 스테이지 · 보유 권한: 소리에 대한 접근 (종·시계·악기·문소리 등 저택의 일상 음원)',
+  '일반 스테이지 · 보유 권한: 빛에 대한 접근 (촛대·등잔·벽난로·커튼·거울 등 일상 광원)',
+  '일반 스테이지 · 보유 권한: 색에 대한 접근 (그림·커튼·벽지·꽃병·잉크 등 일상 색채)',
+  '일반 스테이지 · 보유 권한: 인력에 대한 접근 (자석·금속 식기·열쇠고리·문고리 등 일상물)',
+  '핵심 해금 스테이지 · 10종 접근 권한 중 하나를 처음 얻는 챕터 핵심 방 (핵심 아이템 중심 스토리)',
 ];
+
+const DESIGNER_SCHEMA_OBJ = {
+  title: '짧고 직관적인 방 제목',
+  stageType: '일반 | 핵심 해금',
+  roomConcept: '이 방이 원래 어떤 일상 공간(또는 어떤 핵심 아이템 중심의 특수 방)인지 1문장',
+  abilities: ['진입 시 이미 가진 접근 권한 (없으면 빈 배열)'],
+  unlock: '핵심 해금이면 먹는 아이템과 상징 이유, 일반이면 null',
+  coreGimmick: '핵심 발상 한 문장: 플레이어가 무엇을 착각하고, 무엇을 깨닫는가',
+  whyFun: '왜 재미있는가 1~2문장',
+  rooms: [{ name: '방 이름', layout: '오브젝트 상대 위치 및 시야선 1~2줄', doors: ['문 이름: 연결 대상, 초기 상태'] }],
+  objects: [
+    {
+      name: '오브젝트 이름',
+      room: '소속 방',
+      state: '초기 상태',
+      interactions: ['조작 → 눈에 보이는 결과 (링크 용어 금지)'],
+      hiddenLinks: ['엔진용 링크 정의'],
+    },
+  ],
+  goal: '탈출 조건',
+  solution: ['의미 있는 결정 단위 2~4단계'],
+  altSolutions: ['가능한 창발적 대안 풀이'],
+  newDb: {
+    items: [{ name: '신규 아이템명', description: '설명' }],
+    actions: [{ name: '신규 행위명', description: '설명' }],
+  },
+};
+
+const CRITIC_SCHEMA_OBJ = {
+  score: 65,
+  breakdown: {
+    atmosphereAndNaturalness: 15,
+    funAndAha: 16,
+    playerDiscovery: 18,
+    implementability: 16,
+  },
+  verdict: '즉시 채용 | 일상물/스토리 다듬기 필요 | 기믹 재설계 필요 | 폐기',
+  summary: '용어 포장 없이 직설적이고 냉정한 총평 (2~3문장)',
+  naturalnessReview: '일상 공간/스토리 자연스러움 진단 + 억지 장치방이면 구체적 일상물 대체안',
+  categories: ['짧은 한국어 태그 1~4개'],
+  critiques: [
+    {
+      id: 'c1',
+      category: '일상 자연스러움 | 기믹 재미 | 개연성 | 구현성',
+      severity: 'major',
+      title: '짧은 문제 제목',
+      detail: '구체적 결함과 수정 방향',
+    },
+  ],
+};
 
 export interface ProviderSlot {
   providerId: string;
@@ -466,6 +560,294 @@ function refreshGenerationCounters(genId: string): void {
   ).run(stats.done_cnt || 0, stats.pass_cnt || 0, stats.fail_cnt || 0, genId);
 }
 
+function normalizeDesignForCompat(
+  designObj: Record<string, unknown>,
+  fallbackTitle: string
+): Record<string, unknown> {
+  if (!designObj.title) designObj.title = fallbackTitle;
+  if (!designObj.concept) {
+    designObj.concept = String(designObj.coreGimmick || designObj.roomConcept || '').slice(0, 200);
+  }
+  // Map v11 `newDb` into `proposedNewDb` if `proposedNewDb` is absent so ExportCandidateModal continues working
+  if (!designObj.proposedNewDb && designObj.newDb && typeof designObj.newDb === 'object') {
+    const nd = designObj.newDb as {
+      items?: Array<{ name?: string; description?: string; value?: number }>;
+      actions?: Array<{ name?: string; description?: string; category?: string }>;
+    };
+    designObj.proposedNewDb = {
+      items: (nd.items || []).map((it) => ({
+        name: String(it.name || ''),
+        value: Number(it.value || 0),
+        description: String(it.description || ''),
+      })),
+      attributes: [],
+      actions: (nd.actions || []).map((ac) => ({
+        name: String(ac.name || ''),
+        category: String(ac.category || '상호작용'),
+        description: String(ac.description || ''),
+      })),
+      rooms: Array.isArray(designObj.rooms)
+        ? (designObj.rooms as Array<{ name?: string; layout?: string }>).map((r) => ({
+            name: String(r.name || ''),
+            description: String(r.layout || ''),
+          }))
+        : [],
+    };
+  }
+  if (!designObj.intendedSolution && Array.isArray(designObj.solution)) {
+    designObj.intendedSolution = {
+      summary: String(designObj.coreGimmick || ''),
+      steps: (designObj.solution as unknown[]).map(String),
+    };
+  }
+  return designObj;
+}
+
+async function runInteractiveSolverLoop(params: {
+  gen: GenerationRow;
+  designObj: Record<string, unknown>;
+  solverSlot: ProviderSlot;
+  idx: number;
+  signal: AbortSignal;
+}): Promise<Record<string, unknown>> {
+  const { gen, designObj, solverSlot, idx, signal } = params;
+  const maxTurns = 6;
+  const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
+
+  // Private GM level spec (includes hiddenLinks & rules, never shown to Player)
+  const gmSpec = {
+    title: designObj.title,
+    stageType: designObj.stageType || '일반',
+    roomConcept: designObj.roomConcept || '',
+    abilities: designObj.abilities || [],
+    unlock: designObj.unlock ?? null,
+    rooms: designObj.rooms || designObj.roomsSummary || [],
+    objects: designObj.objects || [],
+    narrative: designObj.narrative || '',
+    goal: designObj.goal || '탈출',
+  };
+
+  appendGenLog(
+    gen.id,
+    'info',
+    `멀티턴 플레이 테스트 시작 (GM ↔ 블라인드 플레이어, 최대 ${maxTurns}턴) — ${slotLabel(solverSlot)}`,
+    idx,
+    '2/3 풀이기'
+  );
+
+  // Turn 0: GM generates objective entry scene ONLY (zero spoilers, zero hiddenLinks)
+  const gmTurn0Raw = await callProviderLlm({
+    providerId: solverSlot.providerId,
+    modelOverride: solverSlot.model || undefined,
+    temperature: 0.2,
+    timeoutMs: 120000,
+    systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
+    userPrompt: [
+      '[레벨 기획서 — 플레이어에게 절대 비공개]',
+      JSON.stringify(gmSpec, null, 2),
+      '',
+      '지금은 0턴(플레이어 최초 진입)입니다.',
+      '플레이어에게 진입 시 눈앞에 보이는 객관적 방 묘사와 보유 접근 권한만 건조하게 출력하세요.',
+      '아직 아무 행동도 하지 않았으므로 오브젝트 반응·숨은 링크·해법은 절대 미리 말하지 마세요.',
+      'JSON: {"outcome":"0턴 초기 방 묘사","cleared":false}',
+    ].join('\n'),
+    signal,
+    onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 GM 0턴'),
+  });
+  const gmTurn0Obj = extractJsonObject(gmTurn0Raw);
+  const initialScene = String(gmTurn0Obj?.outcome || gmTurn0Raw).trim();
+
+  const playerSys = [
+    gen.solver_prompt,
+    '',
+    '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+    JSON.stringify({
+      thought: '지금 관찰한 것과 세운 가설 (1~2문장)',
+      action: '지금 실행할 구체적 행동 1~2개',
+      impression: '이 방의 분위기·일상 자연스러움·어색함/억지감에 대한 솔직한 1줄 체감',
+      giveUp: false,
+    }),
+  ].join('\n');
+
+  const turns: Array<{
+    turn: number;
+    thought: string;
+    action: string;
+    impression: string;
+    gmOutcome: string;
+    cleared: boolean;
+  }> = [];
+  const historyLines: string[] = [`[0턴 GM 진입 묘사]\n${initialScene}`];
+  let cleared = false;
+  let gaveUp = false;
+
+  for (let t = 1; t <= maxTurns; t++) {
+    if (signal.aborted) break;
+
+    appendGenLog(gen.id, 'info', `블라인드 플레이어 ${t}/${maxTurns}턴 사고 중...`, idx, `2/3 턴 ${t}`);
+    const playerRaw = await callProviderLlm({
+      providerId: solverSlot.providerId,
+      modelOverride: solverSlot.model || undefined,
+      temperature: 0.45,
+      timeoutMs: 150000,
+      systemPrompt: playerSys,
+      userPrompt: [
+        ...historyLines,
+        '',
+        `지금은 ${t}/${maxTurns}턴입니다. 위 관찰 결과만 바탕으로 다음 생각·행동·체감을 JSON으로 출력하세요.`,
+        '(더 이상 합리적인 돌파구가 보이지 않으면 giveUp을 true로 설정하세요.)',
+      ].join('\n'),
+      signal,
+    });
+    const playerObj = extractJsonObject(playerRaw) || {};
+    const thought = String(playerObj.thought || '').trim();
+    const action = String(playerObj.action || playerRaw.slice(0, 260)).trim();
+    const impression = String(playerObj.impression || '').trim();
+    const wantGiveUp = Boolean(playerObj.giveUp);
+
+    if (wantGiveUp) {
+      gaveUp = true;
+      turns.push({
+        turn: t,
+        thought: thought || '합리적인 돌파구를 찾지 못함',
+        action: action || '(포기)',
+        impression,
+        gmOutcome: '플레이어가 막혀서 탐색을 포기했습니다.',
+        cleared: false,
+      });
+      appendGenLog(gen.id, 'warn', `${t}턴에서 플레이어가 막혀 포기`, idx, `2/3 턴 ${t}`);
+      break;
+    }
+
+    // GM adjudicates player's action strictly against level spec + state history
+    const gmRaw = await callProviderLlm({
+      providerId: solverSlot.providerId,
+      modelOverride: solverSlot.model || undefined,
+      temperature: 0.2,
+      timeoutMs: 120000,
+      systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
+      userPrompt: [
+        '[레벨 기획서 — 플레이어에게 절대 비공개]',
+        JSON.stringify(gmSpec, null, 2),
+        '',
+        '[지금까지의 플레이 상태 기록]',
+        ...historyLines,
+        '',
+        `[플레이어 ${t}턴 행동]`,
+        action,
+        '',
+        '기획서 규칙과 누적 상태에 따라 눈에 보이는 즉각 결과만 판정하고, 탈출 조건을 만족했는지 cleared(true/false)로 JSON 출력하세요.',
+      ].join('\n'),
+      signal,
+    });
+    const gmObj = extractJsonObject(gmRaw);
+    const gmOutcome = String(gmObj?.outcome || gmRaw).trim();
+    const isCleared = Boolean(gmObj?.cleared) || /\[상태:\s*탈출성공\]/.test(gmOutcome);
+
+    turns.push({
+      turn: t,
+      thought,
+      action,
+      impression,
+      gmOutcome: gmOutcome.replace(/\[상태:[^\]]+\]/g, '').trim(),
+      cleared: isCleared,
+    });
+
+    historyLines.push(`[${t}턴 플레이어 행동]\n${action}`);
+    historyLines.push(`[${t}턴 GM 결과]\n${gmOutcome}`);
+
+    if (isCleared) {
+      cleared = true;
+      appendGenLog(gen.id, 'info', `${t}턴 만에 블라인드 탈출 성공!`, idx, `2/3 턴 ${t}`);
+      break;
+    }
+  }
+
+  const frictionPoints = turns
+    .map((tr) => tr.impression)
+    .filter((imp) => imp && imp !== '없음');
+
+  return {
+    canSolveNaturally: cleared,
+    naturalnessReason: cleared
+      ? `${turns.length}턴 만에 힌트 없이 블라인드 탈출 성공`
+      : gaveUp
+        ? `${turns.length}턴에서 합리적 돌파구를 찾지 못해 포기`
+        : `${maxTurns}턴 내에 탈출하지 못함`,
+    initialScene,
+    turns,
+    steps: turns.map((tr) => ({
+      stepNumber: tr.turn,
+      observedCue: tr.impression || `${tr.turn}턴 상황`,
+      thoughtProcess: tr.thought,
+      actionTaken: tr.action,
+      result: tr.gmOutcome,
+    })),
+    finalSolution: turns.length > 0 ? turns[turns.length - 1].action : '',
+    frictionPoints,
+  };
+}
+
+async function runCriticStage(params: {
+  gen: GenerationRow;
+  designObj: Record<string, unknown>;
+  solverObj: Record<string, unknown>;
+  criticSlot: ProviderSlot;
+  idx: number;
+  signal: AbortSignal;
+}): Promise<Record<string, unknown>> {
+  const { gen, designObj, solverObj, criticSlot, idx, signal } = params;
+  const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
+
+  const criticSys = [
+    gen.critic_prompt,
+    '',
+    '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+    JSON.stringify(CRITIC_SCHEMA_OBJ),
+  ].join('\n');
+
+  const criticUser = [
+    '[레벨 기획서 전체 (숨은 링크 및 해법 포함)]',
+    JSON.stringify(designObj, null, 2),
+    '',
+    '[실제 블라인드 멀티턴 플레이 로그 (턴별 체감 포함)]',
+    JSON.stringify(solverObj, null, 2),
+  ].join('\n');
+
+  appendGenLog(gen.id, 'info', `통합 평가기(Critic) 호출 시작 — ${slotLabel(criticSlot)}`, idx, '3/3 평가기');
+  const criticRaw = await callProviderLlm({
+    providerId: criticSlot.providerId,
+    modelOverride: criticSlot.model || undefined,
+    temperature: 0.35,
+    systemPrompt: criticSys,
+    userPrompt: criticUser,
+    signal,
+    onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '3/3 평가기'),
+  });
+  const criticObj: Record<string, unknown> = extractJsonObject(criticRaw) || {
+    score: 50,
+    summary: criticRaw.slice(0, 300),
+    categories: ['파싱 확인 필요'],
+    critiques: [],
+  };
+
+  const rawCritiques = Array.isArray(criticObj.critiques) ? criticObj.critiques : [];
+  criticObj.critiques = rawCritiques.map((c, ci) => {
+    const rec = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
+    return {
+      id: String(rec.id || `c${ci + 1}`),
+      category: String(rec.category || '일반'),
+      severity: String(rec.severity || 'minor'),
+      title: String(rec.title || `피드백 #${ci + 1}`),
+      detail: String(rec.detail || ''),
+      vote: null as 'up' | 'down' | null,
+      humanReply: '',
+    };
+  });
+
+  return criticObj;
+}
+
 async function runSingleCandidatePipeline(
   gen: GenerationRow,
   idx: number,
@@ -506,67 +888,43 @@ async function runSingleCandidatePipeline(
   );
 
   try {
-    // Stage 1: Designer (Prose / Narrative based)
+    // Stage 1: Designer (v11 Developer Spec Format)
     const designerSys = [
       gen.designer_prompt,
       '',
       '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        title: '레벨/퍼즐 제목',
-        concept: '한 줄 핵심 컨셉',
-        narrative: '레벨디자인 전체 서술 (공간 묘사, 분위기, 배치된 오브젝트와 기믹, 플레이어 동선 및 상호작용 흐름을 자연스럽게 서술)',
-        clues: ['플레이어가 관찰할 수 있는 핵심 단서 1', '단서 2'],
-        roomsSummary: [{ name: '구역/방 이름', role: '역할 (예: 진입/단서/결승)', description: '서술 요약' }],
-        usedExistingDb: {
-          items: ['기존 아이템 이름 또는 ID'],
-          attributes: ['기존 속성 이름 또는 ID'],
-          actions: ['기존 행위 이름 또는 ID'],
-          rooms: ['참고/연결 방 이름'],
-        },
-        proposedNewDb: {
-          items: [{ name: '신규 아이템명', value: 20, description: '설명' }],
-          attributes: [{ name: '신규 속성명', type: 'tag', description: '설명' }],
-          actions: [{ name: '신규 행위명', category: '퍼즐', description: '설명' }],
-          rooms: [{ name: '신규 방/구역명', description: '설명' }],
-        },
-        intendedSolution: {
-          summary: '의도된 해법 요약',
-          steps: ['1단계...', '2단계...'],
-        },
-      }),
+      JSON.stringify(DESIGNER_SCHEMA_OBJ),
     ].join('\n');
 
-    const creativeLens = CREATIVE_LENSES[(idx - 1 + gen.number * 5) % CREATIVE_LENSES.length];
+    const stageAxis = STAGE_AXES[(idx - 1 + (gen.number - 1) * 3) % STAGE_AXES.length];
     const designerUser = [
       dbBrief,
       '',
       `세대: Gen ${gen.number} / 후보 번호: #${idx}`,
-      `[이번 후보의 창의적 렌즈 (영감용 — 자유롭게 비틀거나 무시해도 됨)]`,
-      creativeLens,
+      `[이번 후보의 권장 축 (다양성 분산용)]`,
+      stageAxis,
       '',
-      '무난하고 안전한 해법보다 강렬한 "아하!" 순간이 있는 새로운 서술형 레벨디자인 1건을 JSON으로 작성하세요.',
+      '위 조건을 참고해 개발자가 바로 구현할 수 있는 WishWalk 레벨 기획서 1건을 순수 JSON으로 작성하세요.',
     ].join('\n');
 
     appendGenLog(gen.id, 'info', `제작기(Designer) 호출 시작 — ${slotLabel(designerSlot)}`, idx, '1/3 제작기');
     const designerRaw = await callProviderLlm({
       providerId: designerSlot.providerId,
       modelOverride: designerSlot.model || undefined,
-      temperature: 0.95,
+      temperature: 0.9,
       systemPrompt: designerSys,
       userPrompt: designerUser,
       signal,
       onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 제작기'),
     });
-    const designObj: Record<string, unknown> = extractJsonObject(designerRaw) || {
-      title: `후보 #${idx}`,
-      concept: designerRaw.slice(0, 120),
-      narrative: designerRaw,
-      clues: [],
-      roomsSummary: [],
-      usedExistingDb: { items: [], attributes: [], actions: [], rooms: [] },
-      proposedNewDb: { items: [], attributes: [], actions: [], rooms: [] },
-      intendedSolution: { summary: '(파싱 실패)', steps: [] },
-    };
+    const designObj = normalizeDesignForCompat(
+      extractJsonObject(designerRaw) || {
+        title: `후보 #${idx}`,
+        concept: designerRaw.slice(0, 120),
+        narrative: designerRaw,
+      },
+      `후보 #${idx}`
+    );
     designObj._meta = {
       designer: slotLabel(designerSlot),
       solver: slotLabel(solverSlot),
@@ -584,68 +942,20 @@ async function runSingleCandidatePipeline(
        WHERE id = ?`
     ).run(
       String(designObj.title || `후보 #${idx}`),
-      `[2/3 풀이기 실행 중] ${String(designObj.concept || '')}`,
+      `[2/3 멀티턴 플레이 중] ${String(designObj.concept || '')}`,
       JSON.stringify(designObj),
       new Date().toISOString(),
       candId
     );
 
-    // Stage 2: Independent Solver (WITHOUT intendedSolution!)
-    const problemWithoutSolution = {
-      title: designObj.title,
-      concept: designObj.concept,
-      narrative: designObj.narrative || designObj.roomDescription || '',
-      clues: designObj.clues || [],
-      roomsSummary: designObj.roomsSummary || [],
-      availableExistingDb: designObj.usedExistingDb || {},
-      availableNewObjects: designObj.proposedNewDb || {},
-    };
-
-    const solverSys = [
-      gen.solver_prompt,
-      '',
-      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        canSolveNaturally: true,
-        naturalnessReason: '자연스럽게 풀 수 있는지/왜 어색한지 근거',
-        steps: [
-          {
-            stepNumber: 1,
-            observedCue: '방에서 본 단서',
-            thoughtProcess: '플레이어가 한 생각/가설',
-            actionTaken: '취한 행동',
-            result: '행동의 결과',
-          },
-        ],
-        finalSolution: '최종 도출한 풀이',
-        frictionPoints: ['막히거나 어색했던 지점'],
-      }),
-    ].join('\n');
-
-    const solverUser = [
-      dbBrief,
-      '',
-      '[검증할 문제 상황 (의도된 해법은 숨겨져 있음)]',
-      JSON.stringify(problemWithoutSolution, null, 2),
-    ].join('\n');
-
-    appendGenLog(gen.id, 'info', `독립 풀이기(Solver) 호출 시작 — ${slotLabel(solverSlot)}`, idx, '2/3 풀이기');
-    const solverRaw = await callProviderLlm({
-      providerId: solverSlot.providerId,
-      modelOverride: solverSlot.model || undefined,
-      temperature: 0.35,
-      systemPrompt: solverSys,
-      userPrompt: solverUser,
+    // Stage 2: Multi-Turn GM <-> Blind Player Loop
+    const solverObj = await runInteractiveSolverLoop({
+      gen,
+      designObj,
+      solverSlot,
+      idx,
       signal,
-      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 풀이기'),
     });
-    const solverObj = extractJsonObject(solverRaw) || {
-      canSolveNaturally: false,
-      naturalnessReason: '풀이기 JSON 파싱 실패',
-      steps: [],
-      finalSolution: solverRaw,
-      frictionPoints: ['응답 형식이 JSON이 아닙니다.'],
-    };
 
     // Persist Stage 2 immediately so Pane 2 is visible while Critic runs
     currentStage = '3/3 평가기';
@@ -657,73 +967,22 @@ async function runSingleCandidatePipeline(
            updated_at = ?
        WHERE id = ?`
     ).run(
-      `[3/3 평가기 실행 중] ${String(designObj.concept || '')}`,
+      `[3/3 통합 평가 중] ${String(designObj.concept || '')}`,
       JSON.stringify(solverObj),
       Boolean(solverObj.canSolveNaturally) ? 1 : 0,
       new Date().toISOString(),
       candId
     );
 
-    // Stage 3: Critic
-    const criticSys = [
-      gen.critic_prompt,
-      '',
-      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        score: 72,
-        summary: '전체 평가 요약 (2~3문장)',
-        categories: ['1차원적 풀이', '단서 부족'],
-        critiques: [
-          {
-            id: 'c1',
-            category: '사고 깊이',
-            severity: 'major',
-            title: '짧은 문제 제목',
-            detail: '문제 설명과 개선 방향',
-          },
-        ],
-      }),
-    ].join('\n');
-
-    const criticUser = [
-      '[레벨디자인 전체 (의도된 해법 포함)]',
-      JSON.stringify(designObj, null, 2),
-      '',
-      '[독립 풀이기 사고 과정 및 결과]',
-      JSON.stringify(solverObj, null, 2),
-    ].join('\n');
-
-    appendGenLog(gen.id, 'info', `평가기(Critic) 호출 시작 — ${slotLabel(criticSlot)}`, idx, '3/3 평가기');
-    const criticRaw = await callProviderLlm({
-      providerId: criticSlot.providerId,
-      modelOverride: criticSlot.model || undefined,
-      temperature: 0.4,
-      systemPrompt: criticSys,
-      userPrompt: criticUser,
+    // Stage 3: Integrated Evaluator v2
+    const criticObj = await runCriticStage({
+      gen,
+      designObj,
+      solverObj,
+      criticSlot,
+      idx,
       signal,
-      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '3/3 평가기'),
     });
-    const criticObj = extractJsonObject(criticRaw) || {
-      score: 50,
-      summary: criticRaw.slice(0, 300),
-      categories: ['파싱 확인 필요'],
-      critiques: [],
-    };
-
-    const rawCritiques = Array.isArray(criticObj.critiques) ? criticObj.critiques : [];
-    const normalizedCritiques = rawCritiques.map((c, ci) => {
-      const rec = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
-      return {
-        id: String(rec.id || `c${ci + 1}`),
-        category: String(rec.category || '일반'),
-        severity: String(rec.severity || 'minor'),
-        title: String(rec.title || `피드백 #${ci + 1}`),
-        detail: String(rec.detail || ''),
-        vote: null as 'up' | 'down' | null,
-        humanReply: '',
-      };
-    });
-    criticObj.critiques = normalizedCritiques;
 
     const score = Math.max(0, Math.min(100, Number(criticObj.score) || 0));
     const passed = Boolean(solverObj.canSolveNaturally) ? 1 : 0;
@@ -757,7 +1016,7 @@ async function runSingleCandidatePipeline(
       new Date().toISOString(),
       candId
     );
-    appendGenLog(gen.id, 'info', `후보 완료 (${score}점, ${passed ? '1차 통과' : '1차 보류'})`, idx, '완료');
+    appendGenLog(gen.id, 'info', `후보 완료 (${score}점, ${passed ? '블라인드 클리어' : '미클리어'})`, idx, '완료');
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     appendGenLog(gen.id, 'error', errMsg, idx, currentStage);
@@ -839,58 +1098,41 @@ async function runRefineCandidatePipeline(
     const designerSys = [
       gen.designer_prompt,
       '',
-      '당신은 지금 **기존 초안의 핵심 재미와 아이디어를 살리면서, 풀이기·평가기·사람 피드백으로 발견된 결함만 수술적으로 개선**하는 단계입니다.',
+      '당신은 지금 **기존 초안의 핵심 재미와 아이디어를 살리면서, 블라인드 플레이어 로그·평가기(일상 자연스러움/구현성 지적)·사람 피드백으로 발견된 결함만 수술적으로 개선**하는 단계입니다.',
       '- 최우선 순위는 **사람의 피드백**(종합 메모, 인라인 댓글, 👍/👎, 대댓글, 라운드 공통 지시)입니다.',
       '- 사람이 👎(부적절) 표시한 비평은 무시하세요.',
-      '- 좋은 핵심 아이디어와 독창성은 버리지 말고 유지하면서, 막힌 단서·논리 허점·DB 정합성·지루한 부분을 구체적으로 개선하세요.',
+      '- 억지 장치방(발판·도르래·빗장·레버) 지적을 받았다면 핵심 기믹은 살리면서 일상 방과 일상 사물로 자연스럽게 교체하세요.',
       '',
       '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
       JSON.stringify({
         changeNote: '이전 버전 대비 핵심 변경점 요약 (1~3문장)',
-        title: '레벨/퍼즐 제목',
-        concept: '한 줄 핵심 컨셉',
-        narrative: '개선된 레벨디자인 전체 서술',
-        clues: ['핵심 단서 1', '단서 2'],
-        roomsSummary: [{ name: '구역/방 이름', role: '역할', description: '서술 요약' }],
-        usedExistingDb: {
-          items: ['기존 아이템 이름 또는 ID'],
-          attributes: ['기존 속성 이름 또는 ID'],
-          actions: ['기존 행위 이름 또는 ID'],
-          rooms: ['참고/연결 방 이름'],
-        },
-        proposedNewDb: {
-          items: [{ name: '신규 아이템명', value: 20, description: '설명' }],
-          attributes: [{ name: '신규 속성명', type: 'tag', description: '설명' }],
-          actions: [{ name: '신규 행위명', category: '퍼즐', description: '설명' }],
-          rooms: [{ name: '신규 방/구역명', description: '설명' }],
-        },
-        intendedSolution: {
-          summary: '의도된 해법 요약',
-          steps: ['1단계...', '2단계...'],
-        },
+        ...DESIGNER_SCHEMA_OBJ,
       }),
     ].join('\n');
 
     const designerUser = [
       dbBrief,
       '',
-      `[이전 버전 설계 (점수: ${parentCand.score}점 / 1차 통과: ${parentCand.passedStage1 ? '통과' : '보류'})]`,
+      `[이전 버전 기획서 (점수: ${parentCand.score}점 / 블라인드 클리어: ${parentCand.passedStage1 ? '성공' : '실패'})]`,
       JSON.stringify(parentCand.design, null, 2),
       '',
-      '[이전 버전 독립 풀이기 결과]',
+      '[이전 버전 블라인드 플레이 로그 요약]',
       JSON.stringify(
         {
           canSolveNaturally: parentCand.solver.canSolveNaturally,
           naturalnessReason: parentCand.solver.naturalnessReason,
-          finalSolution: parentCand.solver.finalSolution,
+          turns: parentCand.solver.turns,
           frictionPoints: parentCand.solver.frictionPoints,
         },
         null,
         2
       ),
       '',
-      '[이전 버전 평가기 총평]',
+      '[이전 버전 통합 평가기 총평]',
       `요약: ${String(parentCand.critic.summary || '(없음)')}`,
+      parentCand.critic.naturalnessReview
+        ? `일상 자연스러움 진단: ${String(parentCand.critic.naturalnessReview)}`
+        : '',
       `카테고리: ${(parentCand.categories || []).join(', ') || '(없음)'}`,
       acceptedCritiques.length > 0 ? acceptedCritiques.join('\n') : '(개별 비평 없음)',
       rejectedCritiques.length > 0 ? `\n[무시할 부적절 비평]\n${rejectedCritiques.join('\n')}` : '',
@@ -902,7 +1144,7 @@ async function runRefineCandidatePipeline(
         : '- 종합 피드백: (없음)',
       humanComments.length > 0 ? humanComments.join('\n') : '- 인라인 댓글: (없음)',
       '',
-      '위 피드백을 반영해 개선된 레벨디자인 JSON을 작성하세요. `changeNote`에 무엇을 왜 고쳤는지 요약하세요.',
+      '위 피드백을 반영해 개선된 레벨 기획서 JSON을 작성하세요. `changeNote`에 무엇을 왜 고쳤는지 요약하세요.',
     ]
       .filter((line) => line !== '')
       .join('\n');
@@ -923,17 +1165,15 @@ async function runRefineCandidatePipeline(
       signal,
       onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 개선 제작기'),
     });
-    const designObj: Record<string, unknown> = extractJsonObject(designerRaw) || {
-      title: parentCand.title,
-      concept: designerRaw.slice(0, 120),
-      narrative: designerRaw,
-      clues: [],
-      roomsSummary: [],
-      usedExistingDb: { items: [], attributes: [], actions: [], rooms: [] },
-      proposedNewDb: { items: [], attributes: [], actions: [], rooms: [] },
-      intendedSolution: { summary: '(파싱 실패)', steps: [] },
-      changeNote: '응답 JSON 파싱 실패',
-    };
+    const designObj = normalizeDesignForCompat(
+      extractJsonObject(designerRaw) || {
+        title: parentCand.title,
+        concept: designerRaw.slice(0, 120),
+        narrative: designerRaw,
+        changeNote: '응답 JSON 파싱 실패',
+      },
+      parentCand.title
+    );
     const changeNote = String(designObj.changeNote || '').trim();
     designObj._meta = {
       designer: slotLabel(designerSlot),
@@ -948,69 +1188,21 @@ async function runRefineCandidatePipeline(
        WHERE id = ?`
     ).run(
       String(designObj.title || parentCand.title),
-      `[2/3 풀이기 실행 중] ${String(designObj.concept || '')}`,
+      `[2/3 멀티턴 플레이 중] ${String(designObj.concept || '')}`,
       JSON.stringify(designObj),
       changeNote,
       new Date().toISOString(),
       candId
     );
 
-    // Stage 2: Blind Solver
-    const problemWithoutSolution = {
-      title: designObj.title,
-      concept: designObj.concept,
-      narrative: designObj.narrative || designObj.roomDescription || '',
-      clues: designObj.clues || [],
-      roomsSummary: designObj.roomsSummary || [],
-      availableExistingDb: designObj.usedExistingDb || {},
-      availableNewObjects: designObj.proposedNewDb || {},
-    };
-
-    const solverSys = [
-      gen.solver_prompt,
-      '',
-      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        canSolveNaturally: true,
-        naturalnessReason: '자연스럽게 풀 수 있는지/왜 어색한지 근거',
-        steps: [
-          {
-            stepNumber: 1,
-            observedCue: '방에서 본 단서',
-            thoughtProcess: '플레이어가 한 생각/가설',
-            actionTaken: '취한 행동',
-            result: '행동의 결과',
-          },
-        ],
-        finalSolution: '최종 도출한 풀이',
-        frictionPoints: ['막히거나 어색했던 지점'],
-      }),
-    ].join('\n');
-
-    const solverUser = [
-      dbBrief,
-      '',
-      '[검증할 문제 상황 (의도된 해법은 숨겨져 있음)]',
-      JSON.stringify(problemWithoutSolution, null, 2),
-    ].join('\n');
-
-    appendGenLog(gen.id, 'info', `독립 풀이기(Solver) 호출 시작 — ${slotLabel(solverSlot)}`, idx, '2/3 풀이기');
-    const solverRaw = await callProviderLlm({
-      providerId: solverSlot.providerId,
-      modelOverride: solverSlot.model || undefined,
-      temperature: 0.35,
-      systemPrompt: solverSys,
-      userPrompt: solverUser,
+    // Stage 2: Multi-Turn GM <-> Blind Player Loop
+    const solverObj = await runInteractiveSolverLoop({
+      gen,
+      designObj,
+      solverSlot,
+      idx,
       signal,
-      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 풀이기'),
     });
-    const solverObj = extractJsonObject(solverRaw) || {
-      canSolveNaturally: false,
-      naturalnessReason: '풀이기 JSON 파싱 실패',
-      steps: [],
-      finalSolution: solverRaw,
-      frictionPoints: ['응답 형식이 JSON이 아닙니다.'],
-    };
 
     currentStage = '3/3 평가기';
     db.prepare(
@@ -1018,70 +1210,21 @@ async function runRefineCandidatePipeline(
        SET concept = ?, solver_json = ?, passed_stage1 = ?, updated_at = ?
        WHERE id = ?`
     ).run(
-      `[3/3 평가기 실행 중] ${String(designObj.concept || '')}`,
+      `[3/3 통합 평가 중] ${String(designObj.concept || '')}`,
       JSON.stringify(solverObj),
       Boolean(solverObj.canSolveNaturally) ? 1 : 0,
       new Date().toISOString(),
       candId
     );
 
-    // Stage 3: Critic
-    const criticSys = [
-      gen.critic_prompt,
-      '',
-      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        score: 72,
-        summary: '전체 평가 요약 (2~3문장)',
-        categories: ['1차원적 풀이', '단서 부족'],
-        critiques: [
-          {
-            id: 'c1',
-            category: '사고 깊이',
-            severity: 'major',
-            title: '짧은 문제 제목',
-            detail: '문제 설명과 개선 방향',
-          },
-        ],
-      }),
-    ].join('\n');
-
-    const criticUser = [
-      '[레벨디자인 전체 (의도된 해법 포함)]',
-      JSON.stringify(designObj, null, 2),
-      '',
-      '[독립 풀이기 사고 과정 및 결과]',
-      JSON.stringify(solverObj, null, 2),
-    ].join('\n');
-
-    appendGenLog(gen.id, 'info', `평가기(Critic) 호출 시작 — ${slotLabel(criticSlot)}`, idx, '3/3 평가기');
-    const criticRaw = await callProviderLlm({
-      providerId: criticSlot.providerId,
-      modelOverride: criticSlot.model || undefined,
-      temperature: 0.4,
-      systemPrompt: criticSys,
-      userPrompt: criticUser,
+    // Stage 3: Integrated Evaluator v2
+    const criticObj = await runCriticStage({
+      gen,
+      designObj,
+      solverObj,
+      criticSlot,
+      idx,
       signal,
-      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '3/3 평가기'),
-    });
-    const criticObj = extractJsonObject(criticRaw) || {
-      score: 50,
-      summary: criticRaw.slice(0, 300),
-      categories: ['파싱 확인 필요'],
-      critiques: [],
-    };
-    const rawCritiques = Array.isArray(criticObj.critiques) ? criticObj.critiques : [];
-    criticObj.critiques = rawCritiques.map((c, ci) => {
-      const rec = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
-      return {
-        id: String(rec.id || `c${ci + 1}`),
-        category: String(rec.category || '일반'),
-        severity: String(rec.severity || 'minor'),
-        title: String(rec.title || `피드백 #${ci + 1}`),
-        detail: String(rec.detail || ''),
-        vote: null as 'up' | 'down' | null,
-        humanReply: '',
-      };
     });
 
     const score = Math.max(0, Math.min(100, Number(criticObj.score) || 0));
