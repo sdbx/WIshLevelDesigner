@@ -150,7 +150,7 @@ function setSettingValue(key: string, value: string): void {
   ).run(key, value);
 }
 
-function getEffectiveOpenAiApiKey(): string {
+export function getEffectiveOpenAiApiKey(): string {
   const saved = getSettingValue('openai_api_key', '').trim();
   if (saved) return saved;
   return (process.env.OPENAI_API_KEY || '').trim();

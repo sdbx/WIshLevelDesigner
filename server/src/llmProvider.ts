@@ -1,0 +1,590 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { v4 as uuidv4 } from 'uuid';
+import { getEffectiveOpenAiApiKey } from './aiService.js';
+import { AGY_HOME_DIR, CODEX_HOME_DIR, db } from './db.js';
+
+export type ProviderKind = 'codex' | 'agy' | 'openai_compat';
+
+export interface LlmProviderPublic {
+  id: string;
+  name: string;
+  kind: ProviderKind;
+  baseUrl: string;
+  hasApiKey: boolean;
+  defaultModel: string;
+  effort: string;
+  createdAt: string;
+  builtIn: boolean;
+}
+
+interface ProviderRow {
+  id: string;
+  name: string;
+  kind: string;
+  base_url: string;
+  api_key: string;
+  default_model: string;
+  effort: string;
+  created_at: string;
+}
+
+export interface AgyStatusInfo {
+  installed: boolean;
+  loggedIn: boolean;
+  message: string;
+}
+
+export interface AgyLoginSession {
+  id: string;
+  status: 'starting' | 'pending' | 'success' | 'error';
+  loginUrl: string | null;
+  rawOutput: string;
+  error: string | null;
+}
+
+const CODEX_CMD = process.platform === 'win32' ? 'codex.cmd' : 'codex';
+const AGY_CMD = process.platform === 'win32' ? 'agy.exe' : 'agy';
+const BUILTIN_IDS = new Set(['codex-default', 'agy-default']);
+
+let activeAgyLoginSession: AgyLoginSession | null = null;
+let activeAgyLoginProc: ChildProcess | null = null;
+
+function stripAnsi(str: string): string {
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/\x1B\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+function getAgyEnv(): NodeJS.ProcessEnv {
+  if (process.env.AGY_HOME) {
+    return {
+      ...process.env,
+      HOME: AGY_HOME_DIR,
+      USERPROFILE: AGY_HOME_DIR,
+      AGY_HOME: AGY_HOME_DIR,
+    };
+  }
+  return { ...process.env };
+}
+
+function toPublic(row: ProviderRow): LlmProviderPublic {
+  const kind: ProviderKind =
+    row.kind === 'agy' ? 'agy' : row.kind === 'openai_compat' ? 'openai_compat' : 'codex';
+  return {
+    id: row.id,
+    name: row.name,
+    kind,
+    baseUrl: row.base_url || '',
+    hasApiKey: Boolean((row.api_key || '').trim()),
+    defaultModel: row.default_model || '',
+    effort: row.effort || 'medium',
+    createdAt: row.created_at,
+    builtIn: BUILTIN_IDS.has(row.id),
+  };
+}
+
+export function listProviders(): LlmProviderPublic[] {
+  const rows = db
+    .prepare('SELECT * FROM llm_providers ORDER BY created_at ASC, id ASC')
+    .all() as unknown as ProviderRow[];
+  return rows.map(toPublic);
+}
+
+function getProviderRow(id: string): ProviderRow | undefined {
+  return db.prepare('SELECT * FROM llm_providers WHERE id = ?').get(id) as unknown as
+    | ProviderRow
+    | undefined;
+}
+
+export function upsertProvider(input: {
+  id?: string;
+  name: string;
+  kind: ProviderKind;
+  baseUrl?: string;
+  apiKey?: string;
+  clearApiKey?: boolean;
+  defaultModel?: string;
+  effort?: string;
+}): LlmProviderPublic {
+  const id = (input.id || '').trim() || `prov-${uuidv4().slice(0, 8)}`;
+  const existing = getProviderRow(id);
+  const name = input.name.trim() || 'LLM 프로바이더';
+  const kind: ProviderKind =
+    input.kind === 'agy' ? 'agy' : input.kind === 'openai_compat' ? 'openai_compat' : 'codex';
+  const baseUrl = (input.baseUrl ?? existing?.base_url ?? '').trim();
+  const nextApiKey = input.clearApiKey
+    ? ''
+    : input.apiKey !== undefined && input.apiKey.trim().length > 0
+      ? input.apiKey.trim()
+      : existing?.api_key ?? '';
+  const defaultModel = (input.defaultModel ?? existing?.default_model ?? '').trim();
+  const effort = ['low', 'medium', 'high'].includes(String(input.effort || existing?.effort || 'medium'))
+    ? String(input.effort || existing?.effort || 'medium')
+    : 'medium';
+  const createdAt = existing?.created_at || new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO llm_providers (id, name, kind, base_url, api_key, default_model, effort, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name = excluded.name,
+       kind = excluded.kind,
+       base_url = excluded.base_url,
+       api_key = excluded.api_key,
+       default_model = excluded.default_model,
+       effort = excluded.effort`
+  ).run(id, name, kind, baseUrl, nextApiKey, defaultModel, effort, createdAt);
+
+  return toPublic(getProviderRow(id)!);
+}
+
+export function deleteProvider(id: string): { deleted: boolean } {
+  if (BUILTIN_IDS.has(id)) {
+    throw new Error('기본 내장 프로바이더(codex-default, agy-default)는 삭제할 수 없습니다.');
+  }
+  db.prepare('DELETE FROM llm_providers WHERE id = ?').run(id);
+  return { deleted: true };
+}
+
+function runCliProcess(
+  cmd: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  stdinText: string | null,
+  timeoutMs: number,
+  signal?: AbortSignal
+): Promise<{
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  notInstalled: boolean;
+  aborted: boolean;
+}> {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    let aborted = false;
+
+    const proc = spawn(cmd, args, {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const finish = (code: number | null, notInstalled = false) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ code, stdout, stderr, notInstalled, aborted });
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      try {
+        proc.kill('SIGTERM');
+      } catch {}
+      setTimeout(() => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {}
+      }, 1500);
+      finish(-1, false);
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      stderr += `\nTimeout after ${timeoutMs}ms`;
+      try {
+        proc.kill('SIGKILL');
+      } catch {}
+      finish(-1, false);
+    }, timeoutMs);
+
+    proc.stdout?.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    proc.stderr?.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+
+    proc.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') {
+        finish(-1, true);
+      } else {
+        stderr += `\n${err.message}`;
+        finish(-1, false);
+      }
+    });
+
+    proc.on('close', (code) => finish(code, false));
+
+    if (stdinText !== null && proc.stdin) {
+      proc.stdin.write(stdinText);
+      proc.stdin.end();
+    } else if (proc.stdin) {
+      proc.stdin.end();
+    }
+  });
+}
+
+export async function getAgyLoginStatus(): Promise<AgyStatusInfo> {
+  const res = await runCliProcess(AGY_CMD, ['login', '--status'], getAgyEnv(), null, 15000);
+  if (res.notInstalled) {
+    return {
+      installed: false,
+      loggedIn: false,
+      message: '서버에 Antigravity CLI (agy)가 설치되어 있지 않습니다.',
+    };
+  }
+  const combined = stripAnsi(`${res.stdout}\n${res.stderr}`).trim();
+  const loggedIn = res.code === 0 && !/not\s+(logged|signed)\s+in/i.test(combined);
+  return {
+    installed: true,
+    loggedIn,
+    message: combined || (loggedIn ? '로그인됨' : '로그인 필요'),
+  };
+}
+
+export function getAgyLoginSession(): AgyLoginSession | null {
+  return activeAgyLoginSession;
+}
+
+export async function startAgyLogin(): Promise<{ session: AgyLoginSession }> {
+  if (activeAgyLoginProc) {
+    try {
+      activeAgyLoginProc.kill('SIGKILL');
+    } catch {}
+    activeAgyLoginProc = null;
+  }
+
+  const session: AgyLoginSession = {
+    id: uuidv4(),
+    status: 'starting',
+    loginUrl: null,
+    rawOutput: '',
+    error: null,
+  };
+  activeAgyLoginSession = session;
+
+  const proc = spawn(AGY_CMD, ['login', '--no-browser'], {
+    env: getAgyEnv(),
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  activeAgyLoginProc = proc;
+
+  const handleChunk = (chunk: Buffer | string) => {
+    const clean = stripAnsi(String(chunk));
+    session.rawOutput = (session.rawOutput + clean).slice(-4000);
+    const urlMatch = session.rawOutput.match(/https?:\/\/[^\s"'<>]+/);
+    if (urlMatch && !session.loginUrl) {
+      session.loginUrl = urlMatch[0];
+      session.status = 'pending';
+    }
+  };
+
+  proc.stdout?.on('data', handleChunk);
+  proc.stderr?.on('data', handleChunk);
+
+  proc.on('error', (err: NodeJS.ErrnoException) => {
+    session.status = 'error';
+    session.error =
+      err.code === 'ENOENT'
+        ? '서버에 agy CLI가 설치되어 있지 않습니다.'
+        : err.message;
+    activeAgyLoginProc = null;
+  });
+
+  proc.on('close', (code) => {
+    if (code === 0) {
+      session.status = 'success';
+    } else if (session.status !== 'error') {
+      session.status = 'error';
+      session.error = session.rawOutput.trim() || `종료 코드 ${code}`;
+    }
+    if (activeAgyLoginProc === proc) {
+      activeAgyLoginProc = null;
+    }
+  });
+
+  // Wait briefly for the URL to be printed
+  await new Promise((resolve) => setTimeout(resolve, 1800));
+  if (session.status === 'starting' && session.rawOutput.trim()) {
+    session.status = 'pending';
+  }
+  return { session };
+}
+
+export async function submitAgyLoginCode(code: string): Promise<{
+  ok: boolean;
+  agyStatus: AgyStatusInfo;
+  message: string;
+}> {
+  const cleanCode = code.trim();
+  if (!cleanCode) {
+    throw new Error('인증 코드(또는 리디렉션 URL)를 입력해주세요.');
+  }
+  const proc = activeAgyLoginProc;
+  if (!proc || !proc.stdin || proc.stdin.destroyed) {
+    throw new Error('진행 중인 AGY 로그인 세션이 없습니다. 먼저 [AGY 로그인 시작]을 눌러주세요.');
+  }
+
+  proc.stdin.write(`${cleanCode}\n`);
+
+  const exited = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), 15000);
+    proc.once('close', () => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+
+  const agyStatus = await getAgyLoginStatus();
+  const ok = agyStatus.loggedIn;
+  if (ok && activeAgyLoginSession) {
+    activeAgyLoginSession.status = 'success';
+    activeAgyLoginSession.error = null;
+  }
+  return {
+    ok,
+    agyStatus,
+    message: ok
+      ? 'Antigravity CLI 로그인이 완료되었습니다.'
+      : exited
+        ? agyStatus.message || '로그인 확인에 실패했습니다.'
+        : '인증 응답을 기다리는 중입니다. 잠시 후 상태를 새로고침하세요.',
+  };
+}
+
+export async function logoutAgy(): Promise<AgyStatusInfo> {
+  if (activeAgyLoginProc) {
+    try {
+      activeAgyLoginProc.kill('SIGKILL');
+    } catch {}
+    activeAgyLoginProc = null;
+  }
+  activeAgyLoginSession = null;
+  await runCliProcess(AGY_CMD, ['logout'], getAgyEnv(), null, 15000);
+  return getAgyLoginStatus();
+}
+
+export async function listAgyModels(): Promise<string[]> {
+  const res = await runCliProcess(AGY_CMD, ['models'], getAgyEnv(), null, 20000);
+  if (res.notInstalled || res.code !== 0) return [];
+  return stripAnsi(res.stdout)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^[-=]+$/.test(line))
+    .slice(0, 60);
+}
+
+function parseCodexJsonl(stdout: string): string {
+  const lines = stdout
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  let lastAgentText = '';
+
+  for (const line of lines) {
+    try {
+      const ev = JSON.parse(line) as {
+        type?: string;
+        item?: { type?: string; text?: string };
+        message?: string;
+      };
+      if (ev.type === 'item.completed' && ev.item?.type === 'agent_message' && ev.item.text) {
+        lastAgentText = ev.item.text;
+      }
+    } catch {
+      // ignore non-JSON lines
+    }
+  }
+  return lastAgentText || stripAnsi(stdout).trim();
+}
+
+function parseAgyJsonOutput(stdout: string): string {
+  const trimmed = stripAnsi(stdout).trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+    if (typeof parsed.response === 'string') return parsed.response;
+    if (typeof parsed.result === 'string') return parsed.result;
+    if (typeof parsed.text === 'string') return parsed.text;
+    if (typeof parsed.output === 'string') return parsed.output;
+    if (typeof parsed.content === 'string') return parsed.content;
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const text = (raw || '').trim();
+  if (!text) return null;
+
+  try {
+    const direct = JSON.parse(text);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {}
+
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced?.[1]) {
+    try {
+      const parsed = JSON.parse(fenced[1].trim());
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {}
+  }
+
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const parsed = JSON.parse(text.slice(firstBrace, lastBrace + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+export async function callProviderLlm(params: {
+  providerId: string;
+  modelOverride?: string;
+  effortOverride?: string;
+  systemPrompt: string;
+  userPrompt: string;
+  signal?: AbortSignal;
+}): Promise<string> {
+  const row = getProviderRow(params.providerId) || getProviderRow('codex-default');
+  if (!row) {
+    throw new Error(`LLM 프로바이더를 찾을 수 없습니다: ${params.providerId}`);
+  }
+
+  const model = (params.modelOverride || row.default_model || '').trim();
+  const effort = ['low', 'medium', 'high'].includes(String(params.effortOverride || row.effort))
+    ? String(params.effortOverride || row.effort)
+    : 'medium';
+  const combinedPrompt = [params.systemPrompt.trim(), '', params.userPrompt.trim()]
+    .filter(Boolean)
+    .join('\n');
+
+  if (row.kind === 'openai_compat') {
+    const baseUrl = (row.base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+    const apiKey = (row.api_key || '').trim() || getEffectiveOpenAiApiKey();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (apiKey) {
+      headers.Authorization = `Bearer ${apiKey}`;
+    }
+
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      signal: params.signal,
+      body: JSON.stringify({
+        model: model || 'gpt-4.1-mini',
+        messages: [
+          { role: 'system', content: params.systemPrompt },
+          { role: 'user', content: params.userPrompt },
+        ],
+        temperature: 0.7,
+      }),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string };
+    };
+    if (!res.ok) {
+      throw new Error(
+        `OpenAI 호환 API 오류 (${res.status}): ${data.error?.message || res.statusText}`
+      );
+    }
+    const content = data.choices?.[0]?.message?.content;
+    if (typeof content !== 'string' || !content.trim()) {
+      throw new Error('OpenAI 호환 API 응답 본문이 비어 있습니다.');
+    }
+    return content;
+  }
+
+  if (row.kind === 'agy') {
+    const args = [
+      '-p',
+      combinedPrompt,
+      '--output-format',
+      'json',
+      '--disable-slash-commands',
+      '--no-server',
+      '--print-timeout',
+      '180s',
+    ];
+    if (model) {
+      args.push('--model', model);
+    }
+    if (effort) {
+      args.push('--effort', effort);
+    }
+
+    const res = await runCliProcess(AGY_CMD, args, getAgyEnv(), null, 200000, params.signal);
+    if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
+    if (res.notInstalled) {
+      throw new Error('서버에 Antigravity CLI (agy)가 설치되어 있지 않습니다.');
+    }
+    if (res.code !== 0) {
+      const msg = stripAnsi(`${res.stderr}\n${res.stdout}`).trim();
+      throw new Error(`AGY 실행 오류: ${msg || `exit ${res.code}`}`);
+    }
+    return parseAgyJsonOutput(res.stdout);
+  }
+
+  // Default: codex CLI
+  const codexModel = model || 'gpt-6.2-sol';
+  const args = [
+    'exec',
+    '--json',
+    '--skip-git-repo-check',
+    '--sandbox',
+    'read-only',
+    '--config',
+    'approval_policy="never"',
+    '--config',
+    `model="${codexModel}"`,
+    '--config',
+    `model_reasoning_effort="${effort}"`,
+    '-',
+  ];
+  const res = await runCliProcess(
+    CODEX_CMD,
+    args,
+    { ...process.env, CODEX_HOME: CODEX_HOME_DIR },
+    combinedPrompt,
+    200000,
+    params.signal
+  );
+  if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
+  if (res.notInstalled) {
+    throw new Error('서버에 @openai/codex CLI가 설치되어 있지 않습니다.');
+  }
+  if (res.code !== 0) {
+    const msg = stripAnsi(`${res.stderr}\n${res.stdout}`).trim();
+    throw new Error(`Codex 실행 오류: ${msg || `exit ${res.code}`}`);
+  }
+  return parseCodexJsonl(res.stdout);
+}

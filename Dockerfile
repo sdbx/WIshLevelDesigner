@@ -22,9 +22,10 @@ ENV NODE_ENV=production
 ENV PORT=3001
 ENV DATA_DIR=/app/data
 ENV CODEX_HOME=/app/data/codex
+ENV AGY_HOME=/app/data/agy
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g @openai/codex
 
@@ -33,7 +34,7 @@ COPY --from=builder /app/server/node_modules ./server/node_modules
 COPY --from=builder /app/server/dist ./server/dist
 COPY --from=builder /app/client/dist ./client/dist
 
-RUN mkdir -p /app/data/uploads /app/data/codex
+RUN mkdir -p /app/data/uploads /app/data/codex /app/data/agy
 
 EXPOSE 3001
 

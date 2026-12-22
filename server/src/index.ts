@@ -10,6 +10,8 @@ import { aiRouter } from './aiRouter.js';
 import { authRouter, invitesRouter } from './auth.js';
 import { UPLOADS_DIR } from './db.js';
 import { historyRouter } from './history.js';
+import { levelGenRouter } from './levelGenRouter.js';
+import { clearStaleGenerations } from './levelGenRunner.js';
 import { clearStalePipelineRunStates } from './pipelineRunner.js';
 import { uploadsRouter } from './uploads.js';
 import { setupYjsWebSocket } from './yjsServer.js';
@@ -38,6 +40,7 @@ app.use('/api/invites', invitesRouter);
 app.use('/api/uploads', uploadsRouter);
 app.use('/api/history', historyRouter);
 app.use('/api/ai', aiRouter);
+app.use('/api/levelgen', levelGenRouter);
 app.use('/uploads', express.static(UPLOADS_DIR));
 
 // Serve built client in production / Docker
@@ -62,6 +65,7 @@ const server = http.createServer(app);
 const wss = new WebSocketServer({ noServer: true });
 const { flush } = setupYjsWebSocket(wss);
 clearStalePipelineRunStates();
+clearStaleGenerations();
 
 server.on('upgrade', (request, socket, head) => {
   const url = new URL(request.url || '/', 'http://localhost');

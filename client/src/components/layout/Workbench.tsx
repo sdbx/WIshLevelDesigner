@@ -5,6 +5,7 @@ import {
   Columns2,
   DoorOpen,
   FileText,
+  FlaskConical,
   Map as MapIcon,
   MessageSquare,
   Sparkles,
@@ -29,6 +30,7 @@ import { DatabaseView, type DbKind } from '../db/DatabaseView';
 import { IdeaDocEditor } from '../idea/IdeaDocEditor';
 import { EntityInspector } from '../inspector/EntityInspector';
 import { LevelDesignCanvas } from '../level/LevelDesignCanvas';
+import { LevelGenStudio } from '../levelgen/LevelGenStudio';
 import { AiPipelineCanvas } from '../pipeline/AiPipelineCanvas';
 import { RoomEditor } from '../room/RoomEditor';
 import { SidebarExplorer } from './SidebarExplorer';
@@ -85,6 +87,7 @@ function getTabIcon(kind: TabKind) {
   if (kind === 'db-rooms') return <DoorOpen className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'levelmap') return <MapIcon className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'pipeline') return <Workflow className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
+  if (kind === 'levelgen') return <FlaskConical className="w-3.5 h-3.5 text-purple-600 shrink-0" />;
   if (kind === 'aichat') return <MessageSquare className="w-3.5 h-3.5 text-emerald-600 shrink-0" />;
   if (kind === 'room-editor') return <DoorOpen className="w-3.5 h-3.5 text-indigo-600 shrink-0" />;
   return <FileText className="w-3.5 h-3.5 text-blue-600 shrink-0" />;
@@ -429,6 +432,22 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
       );
     }
 
+    if (tab.kind === 'levelgen') {
+      return (
+        <LevelGenStudio
+          key={tab.id}
+          onOpenMapFile={(mapId, name) =>
+            openTabInPane({
+              id: `levelmap:${mapId}`,
+              kind: 'levelmap',
+              title: name,
+              resourceId: mapId,
+            })
+          }
+        />
+      );
+    }
+
     if (tab.kind === 'aichat' && tab.resourceId) {
       return (
         <AiChatPanel
@@ -589,6 +608,13 @@ export const Workbench: React.FC<{ onLogout: () => void }> = ({ onLogout }) => {
         }
         onOpenHistory={() => setShowHistoryModal(true)}
         onOpenAiSettings={() => setShowAiSettingsModal(true)}
+        onOpenLevelGen={() =>
+          openTabInPane({
+            id: 'levelgen-studio',
+            kind: 'levelgen',
+            title: '양산 스튜디오',
+          })
+        }
         onLogout={onLogout}
       />
 

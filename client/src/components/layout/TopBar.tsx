@@ -3,6 +3,7 @@ import {
   Bot,
   Compass,
   Download,
+  FlaskConical,
   History,
   KeyRound,
   LogOut,
@@ -21,6 +22,7 @@ interface TopBarProps {
   onToggleAiChat: () => void;
   onOpenHistory: () => void;
   onOpenAiSettings: () => void;
+  onOpenLevelGen: () => void;
   onLogout: () => void;
 }
 
@@ -30,6 +32,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleAiChat,
   onOpenHistory,
   onOpenAiSettings,
+  onOpenLevelGen,
   onLogout,
 }) => {
   const {
@@ -166,6 +169,16 @@ export const TopBar: React.FC<TopBarProps> = ({
           >
             <Settings className="w-3.5 h-3.5 text-[#57606a]" />
             <span className="hidden lg:inline">AI 설정</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenLevelGen}
+            className="px-2.5 py-1 rounded-md bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer shadow-xs"
+            title="레벨디자인 양산 · 세대 진화 스튜디오 열기"
+          >
+            <FlaskConical className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">양산 스튜디오</span>
           </button>
 
           <button

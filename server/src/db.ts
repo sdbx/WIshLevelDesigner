@@ -5,10 +5,12 @@ import { DatabaseSync } from 'node:sqlite';
 export const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data'));
 export const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 export const CODEX_HOME_DIR = path.resolve(process.env.CODEX_HOME || path.join(DATA_DIR, 'codex'));
+export const AGY_HOME_DIR = path.resolve(process.env.AGY_HOME || path.join(DATA_DIR, 'agy'));
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(CODEX_HOME_DIR, { recursive: true });
+fs.mkdirSync(AGY_HOME_DIR, { recursive: true });
 
 const dbPath = path.join(DATA_DIR, 'wishwalk.sqlite');
 export const db = new DatabaseSync(dbPath);
@@ -52,7 +54,92 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS llm_providers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    base_url TEXT NOT NULL DEFAULT '',
+    api_key TEXT NOT NULL DEFAULT '',
+    default_model TEXT NOT NULL DEFAULT '',
+    effort TEXT NOT NULL DEFAULT 'medium',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS level_gen_generations (
+    id TEXT PRIMARY KEY,
+    number INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    target_count INTEGER NOT NULL,
+    completed_count INTEGER NOT NULL DEFAULT 0,
+    passed_count INTEGER NOT NULL DEFAULT 0,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    concurrency INTEGER NOT NULL DEFAULT 3,
+    designer_prompt TEXT NOT NULL,
+    solver_prompt TEXT NOT NULL,
+    critic_prompt TEXT NOT NULL,
+    designer_provider_id TEXT NOT NULL,
+    designer_model TEXT NOT NULL DEFAULT '',
+    solver_provider_id TEXT NOT NULL,
+    solver_model TEXT NOT NULL DEFAULT '',
+    critic_provider_id TEXT NOT NULL,
+    critic_model TEXT NOT NULL DEFAULT '',
+    evolver_provider_id TEXT NOT NULL,
+    evolver_model TEXT NOT NULL DEFAULT '',
+    parent_generation_id TEXT,
+    evolution_notes TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS level_gen_candidates (
+    id TEXT PRIMARY KEY,
+    generation_id TEXT NOT NULL,
+    idx INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    concept TEXT NOT NULL DEFAULT '',
+    design_json TEXT NOT NULL DEFAULT '{}',
+    solver_json TEXT NOT NULL DEFAULT '{}',
+    critic_json TEXT NOT NULL DEFAULT '{}',
+    score REAL NOT NULL DEFAULT 0,
+    passed_stage1 INTEGER NOT NULL DEFAULT 0,
+    categories_json TEXT NOT NULL DEFAULT '[]',
+    decision TEXT NOT NULL DEFAULT 'accepted',
+    hall_of_fame INTEGER NOT NULL DEFAULT 0,
+    hall_category TEXT NOT NULL DEFAULT '',
+    human_summary TEXT NOT NULL DEFAULT '',
+    exported_room_id TEXT,
+    exported_map_id TEXT,
+    error_message TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS level_gen_comments (
+    id TEXT PRIMARY KEY,
+    candidate_id TEXT NOT NULL,
+    pane TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    comment TEXT NOT NULL,
+    author TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
+
+const DEFAULT_PROVIDERS: Array<[string, string, string, string, string, string, string]> = [
+  ['codex-default', 'Codex CLI (구독)', 'codex', '', '', 'gpt-6.2-sol', 'medium'],
+  ['agy-default', 'Antigravity CLI (agy)', 'agy', '', '', '', 'medium'],
+  ['openai-default', 'OpenAI 호환 API', 'openai_compat', 'https://api.openai.com/v1', '', 'gpt-4.1-mini', 'medium'],
+];
+const nowIso = new Date().toISOString();
+for (const [id, name, kind, baseUrl, apiKey, defaultModel, effort] of DEFAULT_PROVIDERS) {
+  db.prepare(
+    `INSERT OR IGNORE INTO llm_providers
+     (id, name, kind, base_url, api_key, default_model, effort, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, name, kind, baseUrl, apiKey, defaultModel, effort, nowIso);
+}
 
 const defaultInviteCode = (process.env.INVITE_CODE || 'WISHWALK-2026').trim();
 if (defaultInviteCode) {

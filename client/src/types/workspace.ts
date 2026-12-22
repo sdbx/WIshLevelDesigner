@@ -273,7 +273,8 @@ export type TabKind =
   | 'levelmap'
   | 'room-editor'
   | 'pipeline'
-  | 'aichat';
+  | 'aichat'
+  | 'levelgen';
 
 export interface WorkspaceTab {
   id: string;
