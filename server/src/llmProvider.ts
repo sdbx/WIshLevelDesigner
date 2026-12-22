@@ -600,6 +600,7 @@ export async function callProviderLlm(params: {
   providerId: string;
   modelOverride?: string;
   effortOverride?: string;
+  timeoutMs?: number;
   systemPrompt: string;
   userPrompt: string;
   signal?: AbortSignal;
@@ -611,6 +612,8 @@ export async function callProviderLlm(params: {
   }
 
   const startedAt = Date.now();
+  const timeoutMs = Math.max(30000, params.timeoutMs ?? 120000);
+  const printTimeoutSec = Math.max(20, Math.floor((timeoutMs - 10000) / 1000));
   const model = (params.modelOverride || row.default_model || '').trim();
   const effort = ['low', 'medium', 'high'].includes(String(params.effortOverride || row.effort))
     ? String(params.effortOverride || row.effort)
@@ -688,7 +691,7 @@ export async function callProviderLlm(params: {
       '--disable-slash-commands',
       '--no-server',
       '--print-timeout',
-      '110s',
+      `${printTimeoutSec}s`,
     ];
     if (model) {
       baseArgs.push('--model', model);
@@ -700,7 +703,7 @@ export async function callProviderLlm(params: {
       args,
       getAgyEnv(),
       null,
-      120000,
+      timeoutMs,
       params.signal,
       params.onLog
     );
@@ -720,7 +723,7 @@ export async function callProviderLlm(params: {
         baseArgs,
         getAgyEnv(),
         null,
-        120000,
+        timeoutMs,
         params.signal,
         params.onLog
       );
@@ -764,7 +767,7 @@ export async function callProviderLlm(params: {
     args,
     { ...process.env, CODEX_HOME: CODEX_HOME_DIR },
     combinedPrompt,
-    120000,
+    timeoutMs,
     params.signal,
     params.onLog
   );

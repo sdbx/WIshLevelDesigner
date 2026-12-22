@@ -1016,7 +1016,7 @@ export async function evolveGenerationPrompts(params: {
 
   const autoCritiques = autoCritiqueCandidates
     .sort((a, b) => b.rank - a.rank)
-    .slice(0, 30)
+    .slice(0, 18)
     .map((item) => item.text);
 
   const topCategories = Array.from(categoryCount.entries())
@@ -1033,7 +1033,7 @@ export async function evolveGenerationPrompts(params: {
 3. **제작기(Designer) 강화**: 우수작 및 상위권 후보의 강점 구조는 강화하고, 반복된 최다 문제 카테고리·자동 비평 지적·풀이기 막힌 지점·폐기 사유는 명확한 금지/품질 조건으로 변환하세요.
 4. **풀이기(Solver) 정교화**: 풀이 실패 및 막힌 지점 패턴을 참고해 억지 실패/과도한 추측이 발생하지 않도록 관찰-가설-행동 검증 절차를 보강하세요.
 5. **평가기(Critic) 교정**: 사람이 👎(부적절) 표시한 LLM 평가 패턴은 명시적으로 금지/교정하고, 👍 표시되거나 실제 문제 해결에 유효했던 기준과 변별력을 강화하세요.
-6. 각 프롬프트는 실제 바로 실행 가능한 완성형 한국어 시스템 프롬프트로 작성하세요.
+6. **프롬프트 비대화 방지 & 압축 원칙**: 이전 세대 프롬프트에 새 피드백을 단순히 덧붙이지 마세요. 겹치는 규칙과 개별 사례 나열은 핵심 원칙으로 통합·압축하고, 불필요하거나 중복된 문구는 과감히 정리하세요. 금지 목록만 끝없이 늘리지 말고 '어떤 구조로 설계/검증/평가해야 좋은지' 긍정적 지침을 균형 있게 유지하며, 각 프롬프트는 실제 실행 가능한 한국어 시스템 프롬프트로 **약 700~1,300자 내외**로 간결하게 다듬으세요.
 
 반드시 순수 JSON 객체 하나만 출력하세요:
 {"designerPrompt":"...","solverPrompt":"...","criticPrompt":"...","changeSummary":"핵심 변경점 요약 (3~6줄)"}`;
@@ -1059,10 +1059,10 @@ export async function evolveGenerationPrompts(params: {
     discardedNotes.slice(0, 15).join('\n') || '(없음)',
     '',
     '[사람 인라인/종합 피드백 샘플]',
-    inlineSamples.slice(0, 30).join('\n') || '(없음)',
+    inlineSamples.slice(0, 20).join('\n') || '(없음)',
     '',
     '[LLM 피드백에 대한 사람 판정 및 대댓글]',
-    critiqueFeedbackSamples.slice(0, 25).join('\n') || '(없음)',
+    critiqueFeedbackSamples.slice(0, 20).join('\n') || '(없음)',
     '',
     '[상위권 후보 평가 요약 (강화할 패턴)]',
     topPerformers.join('\n') || '(없음)',
@@ -1074,12 +1074,13 @@ export async function evolveGenerationPrompts(params: {
     autoCritiques.join('\n') || '(없음)',
     '',
     '[풀이기(Solver) 막힌 지점 및 실패 사유]',
-    solverFrictions.slice(0, 25).join('\n') || '(없음)',
+    solverFrictions.slice(0, 15).join('\n') || '(없음)',
   ].join('\n');
 
   const raw = await callProviderLlm({
     providerId: params.evolverProviderId || gen.evolver_provider_id || 'codex-default',
     modelOverride: params.evolverModel || gen.evolver_model || undefined,
+    timeoutMs: 300000,
     systemPrompt: evolverSys,
     userPrompt: evolverUser,
   });
