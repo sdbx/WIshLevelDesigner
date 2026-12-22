@@ -419,14 +419,106 @@ export async function logoutAgy(): Promise<AgyStatusInfo> {
   return getAgyLoginStatus();
 }
 
-export async function listAgyModels(): Promise<string[]> {
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+const AGY_PRESET_MODELS: ModelOption[] = [
+  { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+  { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+  { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+  { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+  { id: 'claude-opus-5-5-high', label: 'Claude Opus 5.5 (High)' },
+  { id: 'claude-opus-5-5-medium', label: 'Claude Opus 5.5 (Medium)' },
+  { id: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)' },
+  { id: 'claude-sonnet-5-5-medium', label: 'Claude Sonnet 5.5 (Medium)' },
+  { id: 'gemini-helium-high', label: 'Gemini Helium (High)' },
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini Hydrogen (High)' },
+];
+
+const CODEX_PRESET_MODELS: ModelOption[] = [
+  { id: 'gpt-6.2-sol', label: 'gpt-6.2-sol (최신 Sol)' },
+  { id: 'gpt-5.4', label: 'gpt-5.4' },
+  { id: 'gpt-5.3-codex', label: 'gpt-5.3-codex' },
+  { id: 'o4-mini', label: 'o4-mini' },
+  { id: 'o3', label: 'o3' },
+];
+
+const OPENAI_COMPAT_PRESET_MODELS: ModelOption[] = [
+  { id: 'gpt-4.1', label: 'gpt-4.1' },
+  { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+  { id: 'gpt-4o', label: 'gpt-4o' },
+  { id: 'o4-mini', label: 'o4-mini' },
+  { id: 'gemini-2.5-pro', label: 'gemini-2.5-pro' },
+  { id: 'gemini-2.5-flash', label: 'gemini-2.5-flash' },
+  { id: 'claude-sonnet-4-5', label: 'claude-sonnet-4-5' },
+];
+
+export async function listAgyModels(): Promise<ModelOption[]> {
   const res = await runCliProcess(AGY_CMD, ['models'], getAgyEnv(), null, 20000);
-  if (res.notInstalled || res.code !== 0) return [];
-  return stripAnsi(res.stdout)
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !/^[-=]+$/.test(line))
-    .slice(0, 60);
+  if (res.notInstalled || res.code !== 0) return AGY_PRESET_MODELS;
+  const parsed: ModelOption[] = [];
+  for (const rawLine of stripAnsi(res.stdout).split('\n')) {
+    const line = rawLine.trim();
+    if (
+      !line ||
+      /^[-=]+$/.test(line) ||
+      /^fetching available models/i.test(line)
+    ) {
+      continue;
+    }
+    const parts = line.split('\t');
+    const id = (parts[0] || '').trim();
+    const label = (parts[1] || id).trim();
+    if (id && !id.includes(' ')) {
+      parsed.push({ id, label });
+    }
+  }
+  return parsed.length > 0 ? parsed : AGY_PRESET_MODELS;
+}
+
+export async function listModelsForProvider(providerId: string): Promise<ModelOption[]> {
+  const row = getProviderRow(providerId);
+  if (!row) return OPENAI_COMPAT_PRESET_MODELS;
+  if (row.kind === 'agy') return listAgyModels();
+  if (row.kind === 'codex') return CODEX_PRESET_MODELS;
+
+  // openai_compat: attempt live GET /models merged with presets
+  const baseUrl = (row.base_url || 'https://api.openai.com/v1').trim().replace(/\/+$/, '');
+  const apiKey = (row.api_key || '').trim() || getEffectiveOpenAiApiKey();
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  try {
+    const res = await fetch(`${baseUrl}/models`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(6000),
+    });
+    if (res.ok) {
+      const data = (await res.json().catch(() => ({}))) as {
+        data?: Array<{ id?: string }>;
+      };
+      const liveIds = (data.data || [])
+        .map((m) => String(m.id || '').trim())
+        .filter(Boolean)
+        .sort();
+      if (liveIds.length > 0) {
+        const seen = new Set<string>();
+        const out: ModelOption[] = [];
+        for (const id of liveIds.slice(0, 120)) {
+          if (seen.has(id)) continue;
+          seen.add(id);
+          out.push({ id, label: id });
+        }
+        return out;
+      }
+    }
+  } catch {
+    // fallback to built-in presets
+  }
+  return OPENAI_COMPAT_PRESET_MODELS;
 }
 
 function parseCodexJsonl(stdout: string): string {

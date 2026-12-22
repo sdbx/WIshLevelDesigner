@@ -34,6 +34,11 @@ export const DEFAULT_CRITIC_PROMPT = `당신은 냉철한 게임 레벨디자인
 - DB 적합성: 기존 DB 활용도와 신규 제안 DB의 필요성이 타당한지
 - 문제 카테고리를 1~4개의 짧은 한국어 태그로 요약하고(예: "1차원적 풀이", "단서 부족", "억지 기믹", "연계 미흡", "우수한 연계"), 개별 비평 항목을 작성하세요.`;
 
+export interface ProviderSlot {
+  providerId: string;
+  model?: string;
+}
+
 interface GenerationRow {
   id: string;
   number: number;
@@ -54,6 +59,10 @@ interface GenerationRow {
   critic_model: string;
   evolver_provider_id: string;
   evolver_model: string;
+  designer_pool_json?: string;
+  solver_pool_json?: string;
+  critic_pool_json?: string;
+  doc_ids_json?: string;
   parent_generation_id: string | null;
   evolution_notes: string;
   created_by: string;
@@ -188,6 +197,10 @@ export function listGenerations() {
     criticModel: r.critic_model,
     evolverProviderId: r.evolver_provider_id,
     evolverModel: r.evolver_model,
+    designerPool: safeParseJson<ProviderSlot[]>(r.designer_pool_json || '[]', []),
+    solverPool: safeParseJson<ProviderSlot[]>(r.solver_pool_json || '[]', []),
+    criticPool: safeParseJson<ProviderSlot[]>(r.critic_pool_json || '[]', []),
+    docIds: safeParseJson<string[]>(r.doc_ids_json || '[]', []),
     parentGenerationId: r.parent_generation_id,
     evolutionNotes: r.evolution_notes,
     createdBy: r.created_by,
@@ -252,7 +265,25 @@ export function listCandidates(generationId: string) {
   }));
 }
 
-function buildWorkspaceDbBrief(): string {
+function stripHtmlForPrompt(raw: string, lookupName: (type: string, id: string) => string): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<span\b[^>]*data-entity-type=["']([^"']+)["'][^>]*data-entity-id=["']([^"']+)["'][^>]*>\s*<\/span>/gi, (_m, t: string, id: string) => lookupName(t, id))
+    .replace(/\[\[(item|attr|action|room):([^\]]+)\]\]/g, (_m, t: string, id: string) => lookupName(t, id))
+    .replace(/<\/(?:p|div|li|h[1-6]|tr)>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function buildWorkspaceDbBrief(docIds?: string[]): string {
   const snap = getWorkspaceSnapshotJson();
   const fmt = (col: string, fields: (v: Record<string, unknown>) => string) => {
     const vals = Object.values(snap[col] || {}) as Array<Record<string, unknown>>;
@@ -263,7 +294,13 @@ function buildWorkspaceDbBrief(): string {
       .join('\n');
   };
 
-  return [
+  const lookupName = (type: string, id: string): string => {
+    const col = type === 'attr' ? 'attributes' : type === 'action' ? 'actions' : type === 'room' ? 'rooms' : 'items';
+    const rec = snap[col]?.[id] as Record<string, unknown> | undefined;
+    return rec?.name ? String(rec.name) : id;
+  };
+
+  const parts = [
     '[현재 등록된 속성 DB]',
     fmt('attributes', (a) => `[${a.id}] ${a.name} (${a.type}): ${String(a.description || '').slice(0, 80)}`),
     '',
@@ -275,7 +312,27 @@ function buildWorkspaceDbBrief(): string {
     '',
     '[현재 등록된 방 DB (참고용)]',
     fmt('rooms', (rm) => `[${rm.id}] ${rm.name}: ${String(rm.description || '').slice(0, 80)}`),
-  ].join('\n');
+  ];
+
+  if (docIds && docIds.length > 0) {
+    const docsMap = snap.ideaDocs || {};
+    const filesMap = snap.files || {};
+    const docSections: string[] = [];
+    for (const dId of docIds) {
+      const rec = docsMap[dId] as { content?: string } | undefined;
+      if (!rec?.content) continue;
+      const fileRec = filesMap[dId] as { name?: string } | undefined;
+      const cleaned = stripHtmlForPrompt(String(rec.content), lookupName).slice(0, 3500);
+      if (cleaned) {
+        docSections.push(`### 문서: ${fileRec?.name || dId}\n${cleaned}`);
+      }
+    }
+    if (docSections.length > 0) {
+      parts.push('', '[참고 컨셉 / 아이디어 문서]', docSections.join('\n\n'));
+    }
+  }
+
+  return parts.join('\n');
 }
 
 function refreshGenerationCounters(genId: string): void {
@@ -307,6 +364,20 @@ async function runSingleCandidatePipeline(
   const now = new Date().toISOString();
   let currentStage = '1/3 제작기';
 
+  const pickSlot = (poolJson: string | undefined, fbId: string, fbModel: string): ProviderSlot => {
+    const pool = safeParseJson<ProviderSlot[]>(poolJson || '[]', []).filter((s) => s?.providerId);
+    if (pool.length > 0) {
+      return pool[(idx - 1) % pool.length];
+    }
+    return { providerId: fbId, model: fbModel };
+  };
+
+  const designerSlot = pickSlot(gen.designer_pool_json, gen.designer_provider_id, gen.designer_model);
+  const solverSlot = pickSlot(gen.solver_pool_json, gen.solver_provider_id, gen.solver_model);
+  const criticSlot = pickSlot(gen.critic_pool_json, gen.critic_provider_id, gen.critic_model);
+
+  const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
+
   db.prepare(
     `INSERT INTO level_gen_candidates
      (id, generation_id, idx, status, title, concept, created_at, updated_at)
@@ -316,7 +387,7 @@ async function runSingleCandidatePipeline(
     gen.id,
     idx,
     `후보 #${idx} · [1/3] 제작기 실행 중...`,
-    `프로바이더: ${gen.designer_provider_id}${gen.designer_model ? ` (${gen.designer_model})` : ''}`,
+    `프로바이더: ${slotLabel(designerSlot)}`,
     now,
     now
   );
@@ -359,16 +430,16 @@ async function runSingleCandidatePipeline(
       '위 조건을 반영해 새로운 서술형 레벨디자인 1건을 JSON으로 작성하세요.',
     ].join('\n');
 
-    appendGenLog(gen.id, 'info', '제작기(Designer) 호출 시작', idx, '1/3 제작기');
+    appendGenLog(gen.id, 'info', `제작기(Designer) 호출 시작 — ${slotLabel(designerSlot)}`, idx, '1/3 제작기');
     const designerRaw = await callProviderLlm({
-      providerId: gen.designer_provider_id,
-      modelOverride: gen.designer_model || undefined,
+      providerId: designerSlot.providerId,
+      modelOverride: designerSlot.model || undefined,
       systemPrompt: designerSys,
       userPrompt: designerUser,
       signal,
       onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 제작기'),
     });
-    const designObj = extractJsonObject(designerRaw) || {
+    const designObj: Record<string, unknown> = extractJsonObject(designerRaw) || {
       title: `후보 #${idx}`,
       concept: designerRaw.slice(0, 120),
       narrative: designerRaw,
@@ -377,6 +448,11 @@ async function runSingleCandidatePipeline(
       usedExistingDb: { items: [], attributes: [], actions: [], rooms: [] },
       proposedNewDb: { items: [], attributes: [], actions: [], rooms: [] },
       intendedSolution: { summary: '(파싱 실패)', steps: [] },
+    };
+    designObj._meta = {
+      designer: slotLabel(designerSlot),
+      solver: slotLabel(solverSlot),
+      critic: slotLabel(criticSlot),
     };
 
     // Persist Stage 1 immediately so Pane 1 is visible while Solver runs
@@ -435,10 +511,10 @@ async function runSingleCandidatePipeline(
       JSON.stringify(problemWithoutSolution, null, 2),
     ].join('\n');
 
-    appendGenLog(gen.id, 'info', '독립 풀이기(Solver) 호출 시작', idx, '2/3 풀이기');
+    appendGenLog(gen.id, 'info', `독립 풀이기(Solver) 호출 시작 — ${slotLabel(solverSlot)}`, idx, '2/3 풀이기');
     const solverRaw = await callProviderLlm({
-      providerId: gen.solver_provider_id,
-      modelOverride: gen.solver_model || undefined,
+      providerId: solverSlot.providerId,
+      modelOverride: solverSlot.model || undefined,
       systemPrompt: solverSys,
       userPrompt: solverUser,
       signal,
@@ -498,10 +574,10 @@ async function runSingleCandidatePipeline(
       JSON.stringify(solverObj, null, 2),
     ].join('\n');
 
-    appendGenLog(gen.id, 'info', '평가기(Critic) 호출 시작', idx, '3/3 평가기');
+    appendGenLog(gen.id, 'info', `평가기(Critic) 호출 시작 — ${slotLabel(criticSlot)}`, idx, '3/3 평가기');
     const criticRaw = await callProviderLlm({
-      providerId: gen.critic_provider_id,
-      modelOverride: gen.critic_model || undefined,
+      providerId: criticSlot.providerId,
+      modelOverride: criticSlot.model || undefined,
       systemPrompt: criticSys,
       userPrompt: criticUser,
       signal,
@@ -592,6 +668,10 @@ export function startGenerationBatch(params: {
   criticModel?: string;
   evolverProviderId?: string;
   evolverModel?: string;
+  designerPool?: ProviderSlot[];
+  solverPool?: ProviderSlot[];
+  criticPool?: ProviderSlot[];
+  docIds?: string[];
   parentGenerationId?: string | null;
   evolutionNotes?: string;
   createdBy: string;
@@ -605,6 +685,14 @@ export function startGenerationBatch(params: {
   const concurrency = Math.max(1, Math.min(8, Math.floor(params.concurrency || 2)));
   const now = new Date().toISOString();
 
+  const dPool = (params.designerPool || []).filter((s) => s?.providerId);
+  const sPool = (params.solverPool || []).filter((s) => s?.providerId);
+  const cPool = (params.criticPool || []).filter((s) => s?.providerId);
+  const dLead = dPool[0] || { providerId: params.designerProviderId || 'codex-default', model: params.designerModel || '' };
+  const sLead = sPool[0] || { providerId: params.solverProviderId || 'codex-default', model: params.solverModel || '' };
+  const cLead = cPool[0] || { providerId: params.criticProviderId || 'codex-default', model: params.criticModel || '' };
+  const docIds = (params.docIds || []).filter(Boolean);
+
   db.prepare(
     `INSERT INTO level_gen_generations (
       id, number, status, target_count, completed_count, passed_count, failed_count, concurrency,
@@ -613,8 +701,9 @@ export function startGenerationBatch(params: {
       solver_provider_id, solver_model,
       critic_provider_id, critic_model,
       evolver_provider_id, evolver_model,
+      designer_pool_json, solver_pool_json, critic_pool_json, doc_ids_json,
       parent_generation_id, evolution_notes, created_by, created_at
-    ) VALUES (?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     genId,
     nextNumber,
@@ -623,14 +712,18 @@ export function startGenerationBatch(params: {
     params.designerPrompt.trim() || DEFAULT_DESIGNER_PROMPT,
     params.solverPrompt.trim() || DEFAULT_SOLVER_PROMPT,
     params.criticPrompt.trim() || DEFAULT_CRITIC_PROMPT,
-    params.designerProviderId || 'codex-default',
-    (params.designerModel || '').trim(),
-    params.solverProviderId || 'codex-default',
-    (params.solverModel || '').trim(),
-    params.criticProviderId || 'codex-default',
-    (params.criticModel || '').trim(),
-    params.evolverProviderId || params.criticProviderId || 'codex-default',
-    (params.evolverModel || params.criticModel || '').trim(),
+    dLead.providerId,
+    (dLead.model || '').trim(),
+    sLead.providerId,
+    (sLead.model || '').trim(),
+    cLead.providerId,
+    (cLead.model || '').trim(),
+    params.evolverProviderId || cLead.providerId || 'codex-default',
+    (params.evolverModel || cLead.model || '').trim(),
+    JSON.stringify(dPool),
+    JSON.stringify(sPool),
+    JSON.stringify(cPool),
+    JSON.stringify(docIds),
     params.parentGenerationId || null,
     (params.evolutionNotes || '').trim(),
     params.createdBy || 'member',
@@ -643,11 +736,11 @@ export function startGenerationBatch(params: {
 
   const ac = new AbortController();
   activeGenerations.set(genId, ac);
-  const dbBrief = buildWorkspaceDbBrief();
+  const dbBrief = buildWorkspaceDbBrief(docIds);
   appendGenLog(
     genId,
     'info',
-    `Gen ${nextNumber} 배치 시작 (총 ${targetCount}건, 동시 실행 ${concurrency})`
+    `Gen ${nextNumber} 배치 시작 (총 ${targetCount}건, 동시 실행 ${concurrency}, 참고 문서 ${docIds.length}건, 제작기 풀 ${Math.max(1, dPool.length)}개)`
   );
 
   void (async () => {

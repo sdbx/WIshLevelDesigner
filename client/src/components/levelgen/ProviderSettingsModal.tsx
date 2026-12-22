@@ -25,8 +25,10 @@ import type {
   AgyLoginSession,
   AgyStatusInfo,
   LlmProviderRecord,
+  ModelOption,
   ProviderKind,
 } from '../../types/levelgen';
+import { ModelSelect } from './ModelSelect';
 
 interface ProviderSettingsModalProps {
   open: boolean;
@@ -43,7 +45,7 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
 }) => {
   const [agyStatus, setAgyStatus] = useState<AgyStatusInfo | null>(null);
   const [agySession, setAgySession] = useState<AgyLoginSession | null>(null);
-  const [agyModels, setAgyModels] = useState<string[]>([]);
+  const [agyModels, setAgyModels] = useState<ModelOption[]>([]);
   const [agyCode, setAgyCode] = useState('');
   const [agyBusy, setAgyBusy] = useState(false);
   const [agyMsg, setAgyMsg] = useState('');
@@ -374,7 +376,7 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
             {agyModels.length > 0 && (
               <div className="text-[11px] text-[#57606a]">
                 <span className="font-semibold text-[#1f2328]">사용 가능 AGY 모델: </span>
-                <span className="font-mono">{agyModels.slice(0, 8).join(', ')}</span>
+                <span className="font-mono">{agyModels.slice(0, 8).map((m) => m.id).join(', ')}</span>
               </div>
             )}
 
@@ -535,15 +537,15 @@ export const ProviderSettingsModal: React.FC<ProviderSettingsModalProps> = ({
                 </>
               )}
 
-              <label className="space-y-1">
-                <span className="font-medium text-[#57606a]">기본 모델</span>
-                <input
+              <div className="space-y-1">
+                <span className="font-medium text-[#57606a] block">기본 모델</span>
+                <ModelSelect
+                  kind={kind}
                   value={defaultModel}
-                  onChange={(e) => setDefaultModel(e.target.value)}
-                  placeholder={kind === 'agy' ? '비워두면 CLI 기본값' : 'gpt-4.1-mini'}
-                  className="w-full px-2.5 py-1.5 border border-[#d0d7de] rounded-lg font-mono"
+                  onChange={setDefaultModel}
+                  liveOptions={kind === 'agy' ? agyModels : undefined}
                 />
-              </label>
+              </div>
 
               <label className="space-y-1">
                 <span className="font-medium text-[#57606a]">추론 강도 (effort)</span>

@@ -21,6 +21,7 @@ import {
   getAgyLoginSession,
   getAgyLoginStatus,
   listAgyModels,
+  listModelsForProvider,
   listProviders,
   logoutAgy,
   startAgyLogin,
@@ -80,6 +81,11 @@ levelGenRouter.post('/providers/:id/test', requireAuth, async (req: Authenticate
   res.json(result);
 });
 
+levelGenRouter.get('/providers/:id/models', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const models = await listModelsForProvider(String(req.params.id || ''));
+  res.json({ models });
+});
+
 // Antigravity CLI (agy) Auth
 levelGenRouter.get('/agy/status', requireAuth, async (_req: AuthenticatedRequest, res: Response) => {
   const agyStatus = await getAgyLoginStatus();
@@ -136,6 +142,10 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
       criticModel: String(req.body?.criticModel || ''),
       evolverProviderId: String(req.body?.evolverProviderId || ''),
       evolverModel: String(req.body?.evolverModel || ''),
+      designerPool: Array.isArray(req.body?.designerPool) ? req.body.designerPool : undefined,
+      solverPool: Array.isArray(req.body?.solverPool) ? req.body.solverPool : undefined,
+      criticPool: Array.isArray(req.body?.criticPool) ? req.body.criticPool : undefined,
+      docIds: Array.isArray(req.body?.docIds) ? req.body.docIds.map(String) : undefined,
       parentGenerationId: req.body?.parentGenerationId ? String(req.body.parentGenerationId) : null,
       evolutionNotes: String(req.body?.evolutionNotes || ''),
       createdBy,

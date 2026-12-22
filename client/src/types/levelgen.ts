@@ -32,6 +32,16 @@ export interface DefaultPrompts {
   criticPrompt: string;
 }
 
+export interface ModelOption {
+  id: string;
+  label: string;
+}
+
+export interface ProviderSlot {
+  providerId: string;
+  model: string;
+}
+
 export interface GenerationRecord {
   id: string;
   number: number;
@@ -52,6 +62,10 @@ export interface GenerationRecord {
   criticModel: string;
   evolverProviderId: string;
   evolverModel: string;
+  designerPool?: ProviderSlot[];
+  solverPool?: ProviderSlot[];
+  criticPool?: ProviderSlot[];
+  docIds?: string[];
   parentGenerationId: string | null;
   evolutionNotes: string;
   createdBy: string;
@@ -126,6 +140,11 @@ export interface DesignPayload {
   intendedSolution?: {
     summary?: string;
     steps?: string[];
+  };
+  _meta?: {
+    designer?: string;
+    solver?: string;
+    critic?: string;
   };
 }
 

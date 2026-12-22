@@ -782,6 +782,23 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
                     <div>
                       <h3 className="font-bold text-sm text-[#1f2328]">{activeCand.title}</h3>
                       <p className="text-[#57606a] mt-0.5">{activeCand.concept}</p>
+                      {activeCand.design._meta?.designer && (
+                        <div className="mt-1 flex flex-wrap gap-1 text-[9px] font-mono text-[#656d76]">
+                          <span className="px-1.5 py-0.5 rounded bg-[#f1f5f9] border border-[#e2e8f0]">
+                            제작: {activeCand.design._meta.designer}
+                          </span>
+                          {activeCand.design._meta.solver && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#f1f5f9] border border-[#e2e8f0]">
+                              풀이: {activeCand.design._meta.solver}
+                            </span>
+                          )}
+                          {activeCand.design._meta.critic && (
+                            <span className="px-1.5 py-0.5 rounded bg-[#f1f5f9] border border-[#e2e8f0]">
+                              평가: {activeCand.design._meta.critic}
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </div>
                     <div className="p-2.5 rounded-lg bg-[#f8f9fa] border border-[#e5e7eb] whitespace-pre-wrap leading-relaxed text-[#1f2328]">
                       {activeCand.design.narrative || activeCand.design.roomDescription}

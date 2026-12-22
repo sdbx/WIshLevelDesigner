@@ -141,6 +141,20 @@ for (const [id, name, kind, baseUrl, apiKey, defaultModel, effort] of DEFAULT_PR
   ).run(id, name, kind, baseUrl, apiKey, defaultModel, effort, nowIso);
 }
 
+const LEGACY_GEN_COLUMNS: Array<[string, string]> = [
+  ['designer_pool_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['solver_pool_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['critic_pool_json', "TEXT NOT NULL DEFAULT '[]'"],
+  ['doc_ids_json', "TEXT NOT NULL DEFAULT '[]'"],
+];
+for (const [col, def] of LEGACY_GEN_COLUMNS) {
+  try {
+    db.exec(`ALTER TABLE level_gen_generations ADD COLUMN ${col} ${def}`);
+  } catch {
+    // column already exists
+  }
+}
+
 const defaultInviteCode = (process.env.INVITE_CODE || 'WISHWALK-2026').trim();
 if (defaultInviteCode) {
   const existing = db.prepare('SELECT code FROM invite_codes WHERE code = ?').get(defaultInviteCode);

@@ -1,11 +1,37 @@
 import React, { useEffect, useState } from 'react';
-import { Rocket, Sparkles, X } from 'lucide-react';
-import { startGenerationApi } from '../../lib/levelgenApi';
+import { FileText, Plus, Rocket, Sparkles, Trash2, X } from 'lucide-react';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import { fetchProviderModelsApi, startGenerationApi } from '../../lib/levelgenApi';
 import type {
   DefaultPrompts,
   GenerationRecord,
   LlmProviderRecord,
+  ModelOption,
+  ProviderSlot,
 } from '../../types/levelgen';
+import { ModelSelect } from './ModelSelect';
+
+const LAST_CONFIG_KEY = 'wishwalk_levelgen_last_config';
+
+interface SavedConfig {
+  targetCount?: number;
+  concurrency?: number;
+  designerPool?: ProviderSlot[];
+  solverPool?: ProviderSlot[];
+  criticPool?: ProviderSlot[];
+  evolverProviderId?: string;
+  evolverModel?: string;
+  docIds?: string[];
+}
+
+function loadSavedConfig(): SavedConfig {
+  try {
+    const raw = localStorage.getItem(LAST_CONFIG_KEY);
+    return raw ? (JSON.parse(raw) as SavedConfig) : {};
+  } catch {
+    return {};
+  }
+}
 
 interface NewGenerationModalProps {
   open: boolean;
@@ -41,64 +67,125 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   onClose,
   onStarted,
 }) => {
+  const { files } = useWorkspace();
+  const ideaFiles = files.filter((f) => f.type === 'idea');
   const defaultProvId = providers[0]?.id || 'codex-default';
 
   const [targetCount, setTargetCount] = useState(10);
-  const [concurrency, setConcurrency] = useState(2);
-  const [designerProviderId, setDesignerProviderId] = useState(defaultProvId);
-  const [designerModel, setDesignerModel] = useState('');
-  const [solverProviderId, setSolverProviderId] = useState(defaultProvId);
-  const [solverModel, setSolverModel] = useState('');
-  const [criticProviderId, setCriticProviderId] = useState(defaultProvId);
-  const [criticModel, setCriticModel] = useState('');
+  const [concurrency, setConcurrency] = useState(3);
+  const [designerPool, setDesignerPool] = useState<ProviderSlot[]>([{ providerId: defaultProvId, model: '' }]);
+  const [solverPool, setSolverPool] = useState<ProviderSlot[]>([{ providerId: defaultProvId, model: '' }]);
+  const [criticPool, setCriticPool] = useState<ProviderSlot[]>([{ providerId: defaultProvId, model: '' }]);
   const [evolverProviderId, setEvolverProviderId] = useState(defaultProvId);
   const [evolverModel, setEvolverModel] = useState('');
+  const [selectedDocIds, setSelectedDocIds] = useState<string[]>([]);
+  const [showDocPicker, setShowDocPicker] = useState(true);
   const [designerPrompt, setDesignerPrompt] = useState('');
   const [solverPrompt, setSolverPrompt] = useState('');
   const [criticPrompt, setCriticPrompt] = useState('');
   const [showDiff, setShowDiff] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState('');
+  const [liveModelsByProvider, setLiveModelsByProvider] = useState<Record<string, ModelOption[]>>({});
 
   useEffect(() => {
     if (!open) return;
-    setTargetCount(initial?.targetCount ?? 10);
-    setConcurrency(initial?.concurrency ?? 2);
-    setDesignerProviderId(initial?.designerProviderId || defaultProvId);
-    setSolverProviderId(initial?.solverProviderId || defaultProvId);
-    setCriticProviderId(initial?.criticProviderId || defaultProvId);
-    setEvolverProviderId(initial?.evolverProviderId || defaultProvId);
-    setDesignerModel('');
-    setSolverModel('');
-    setCriticModel('');
-    setEvolverModel('');
+    const saved = loadSavedConfig();
+    const validProv = (id?: string) =>
+      id && providers.some((p) => p.id === id) ? id : defaultProvId;
+    const normalizePool = (
+      savedPool: ProviderSlot[] | undefined,
+      fbId: string | undefined
+    ): ProviderSlot[] => {
+      const filtered = (savedPool || []).filter((s) => providers.some((p) => p.id === s.providerId));
+      if (filtered.length > 0) return filtered;
+      return [{ providerId: validProv(fbId), model: '' }];
+    };
+
+    setTargetCount(initial?.targetCount ?? saved.targetCount ?? 10);
+    setConcurrency(initial?.concurrency ?? saved.concurrency ?? 3);
+    setDesignerPool(normalizePool(saved.designerPool, initial?.designerProviderId));
+    setSolverPool(normalizePool(saved.solverPool, initial?.solverProviderId));
+    setCriticPool(normalizePool(saved.criticPool, initial?.criticProviderId));
+    setEvolverProviderId(validProv(initial?.evolverProviderId || saved.evolverProviderId));
+    setEvolverModel(saved.evolverModel || '');
+    const allIdeaIds = ideaFiles.map((f) => f.id);
+    setSelectedDocIds(
+      saved.docIds
+        ? saved.docIds.filter((id) => allIdeaIds.includes(id))
+        : allIdeaIds
+    );
     setDesignerPrompt(initial?.designerPrompt ?? defaults?.designerPrompt ?? '');
     setSolverPrompt(initial?.solverPrompt ?? defaults?.solverPrompt ?? '');
     setCriticPrompt(initial?.criticPrompt ?? defaults?.criticPrompt ?? '');
     setShowDiff(Boolean(initial?.parentGenerationId));
     setError('');
-  }, [open, initial, defaults, defaultProvId]);
+  }, [open, initial, defaults, defaultProvId, providers]);
+
+  // Fetch live model presets for all providers once modal opens
+  useEffect(() => {
+    if (!open || providers.length === 0) return;
+    let cancelled = false;
+    for (const p of providers) {
+      if (liveModelsByProvider[p.id]) continue;
+      void fetchProviderModelsApi(p.id)
+        .then((models) => {
+          if (!cancelled && models.length > 0) {
+            setLiveModelsByProvider((prev) => ({ ...prev, [p.id]: models }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, providers]);
 
   if (!open) return null;
+
+  const getKind = (providerId: string) =>
+    providers.find((p) => p.id === providerId)?.kind || 'openai_compat';
 
   const handleStart = async () => {
     setStarting(true);
     setError('');
     try {
+      const cfg: SavedConfig = {
+        targetCount,
+        concurrency,
+        designerPool,
+        solverPool,
+        criticPool,
+        evolverProviderId,
+        evolverModel,
+        docIds: selectedDocIds,
+      };
+      try {
+        localStorage.setItem(LAST_CONFIG_KEY, JSON.stringify(cfg));
+      } catch {}
+
+      const dLead = designerPool[0] || { providerId: defaultProvId, model: '' };
+      const sLead = solverPool[0] || { providerId: defaultProvId, model: '' };
+      const cLead = criticPool[0] || { providerId: defaultProvId, model: '' };
+
       const gen = await startGenerationApi({
         targetCount,
         concurrency,
         designerPrompt,
         solverPrompt,
         criticPrompt,
-        designerProviderId,
-        designerModel,
-        solverProviderId,
-        solverModel,
-        criticProviderId,
-        criticModel,
+        designerProviderId: dLead.providerId,
+        designerModel: dLead.model,
+        solverProviderId: sLead.providerId,
+        solverModel: sLead.model,
+        criticProviderId: cLead.providerId,
+        criticModel: cLead.model,
         evolverProviderId,
         evolverModel,
+        designerPool,
+        solverPool,
+        criticPool,
+        docIds: selectedDocIds,
         parentGenerationId: initial?.parentGenerationId || null,
         evolutionNotes: initial?.evolutionNotes || '',
       });
@@ -110,38 +197,83 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
     }
   };
 
-  const renderRoleSelector = (
+  const renderPoolEditor = (
     label: string,
-    provId: string,
-    setProvId: (v: string) => void,
-    model: string,
-    setModel: (v: string) => void
+    pool: ProviderSlot[],
+    setPool: React.Dispatch<React.SetStateAction<ProviderSlot[]>>
   ) => (
-    <div className="p-2.5 rounded-lg border border-[#e5e7eb] bg-[#fafbfc] space-y-1.5">
-      <div className="text-[11px] font-bold text-[#1f2328]">{label}</div>
-      <select
-        value={provId}
-        onChange={(e) => setProvId(e.target.value)}
-        className="w-full px-2 py-1 text-xs border border-[#d0d7de] rounded bg-white"
-      >
-        {providers.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name} ({p.kind})
-          </option>
+    <div className="p-2.5 rounded-lg border border-[#e5e7eb] bg-[#fafbfc] space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-bold text-[#1f2328]">
+          {label}{' '}
+          <span className="text-[10px] font-normal text-[#656d76]">
+            ({pool.length}개 병렬)
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => setPool((prev) => [...prev, { providerId: defaultProvId, model: '' }])}
+          className="px-1.5 py-0.5 rounded bg-white border border-[#d0d7de] hover:bg-[#f3f4f6] text-[10px] font-semibold text-blue-600 flex items-center gap-0.5 cursor-pointer"
+        >
+          <Plus className="w-2.5 h-2.5" />
+          추가
+        </button>
+      </div>
+
+      <div className="space-y-1.5">
+        {pool.map((slot, idx) => (
+          <div key={idx} className="space-y-1 p-1.5 rounded bg-white border border-[#e5e7eb]">
+            <div className="flex items-center gap-1">
+              <select
+                value={slot.providerId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setPool((prev) =>
+                    prev.map((s, i) => (i === idx ? { providerId: nextId, model: '' } : s))
+                  );
+                }}
+                className="flex-1 min-w-0 px-1.5 py-1 text-[11px] border border-[#d0d7de] rounded bg-white"
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.kind})
+                  </option>
+                ))}
+              </select>
+              {pool.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setPool((prev) => prev.filter((_, i) => i !== idx))}
+                  className="p-1 rounded hover:bg-rose-50 text-rose-500 cursor-pointer shrink-0"
+                  title="슬롯 삭제"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+            <ModelSelect
+              kind={getKind(slot.providerId)}
+              value={slot.model}
+              onChange={(m) =>
+                setPool((prev) => prev.map((s, i) => (i === idx ? { ...s, model: m } : s)))
+              }
+              liveOptions={liveModelsByProvider[slot.providerId]}
+            />
+          </div>
         ))}
-      </select>
-      <input
-        value={model}
-        onChange={(e) => setModel(e.target.value)}
-        placeholder="모델 오버라이드 (비우면 기본값)"
-        className="w-full px-2 py-1 text-[11px] border border-[#d0d7de] rounded bg-white font-mono"
-      />
+      </div>
     </div>
   );
 
+  const toggleDoc = (id: string) => {
+    setSelectedDocIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="w-full max-w-5xl max-h-[90vh] bg-white rounded-2xl shadow-2xl border border-[#d0d7de] flex flex-col overflow-hidden">
+      <div className="w-full max-w-5xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-[#d0d7de] flex flex-col overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#e5e7eb] flex items-center justify-between bg-[#f8f9fa]">
           <div className="flex items-center gap-2 font-bold text-sm text-[#1f2328]">
             <Sparkles className="w-4 h-4 text-purple-600" />
@@ -217,16 +349,98 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
                 onChange={(e) => setConcurrency(Math.max(1, Math.min(8, Number(e.target.value) || 1)))}
                 className="w-14 px-2 py-1 border border-[#d0d7de] rounded bg-white text-center font-mono"
               />
+              <span className="text-[10px] text-[#656d76]">
+                (여러 API/모델 추가 시 후보별로 번갈아 병렬 분산 실행)
+              </span>
             </div>
           </div>
 
-          {/* Per-Role Model Selection */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            {renderRoleSelector('1. 제작기 (Designer)', designerProviderId, setDesignerProviderId, designerModel, setDesignerModel)}
-            {renderRoleSelector('2. 풀이기 (Solver)', solverProviderId, setSolverProviderId, solverModel, setSolverModel)}
-            {renderRoleSelector('3. 평가기 (Critic)', criticProviderId, setCriticProviderId, criticModel, setCriticModel)}
-            {renderRoleSelector('4. 진화기 (Evolver)', evolverProviderId, setEvolverProviderId, evolverModel, setEvolverModel)}
+          {/* Multi-API Parallel Pools + Evolver */}
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-2.5">
+            {renderPoolEditor('1. 제작기 (Designer)', designerPool, setDesignerPool)}
+            {renderPoolEditor('2. 풀이기 (Solver)', solverPool, setSolverPool)}
+            {renderPoolEditor('3. 평가기 (Critic)', criticPool, setCriticPool)}
+
+            <div className="p-2.5 rounded-lg border border-[#e5e7eb] bg-[#fafbfc] space-y-2">
+              <div className="text-[11px] font-bold text-[#1f2328]">4. 진화기 (Evolver)</div>
+              <select
+                value={evolverProviderId}
+                onChange={(e) => {
+                  setEvolverProviderId(e.target.value);
+                  setEvolverModel('');
+                }}
+                className="w-full px-1.5 py-1 text-[11px] border border-[#d0d7de] rounded bg-white"
+              >
+                {providers.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.kind})
+                  </option>
+                ))}
+              </select>
+              <ModelSelect
+                kind={getKind(evolverProviderId)}
+                value={evolverModel}
+                onChange={setEvolverModel}
+                liveOptions={liveModelsByProvider[evolverProviderId]}
+              />
+            </div>
           </div>
+
+          {/* Concept / Idea Docs Context Picker */}
+          {ideaFiles.length > 0 && (
+            <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setShowDocPicker((v) => !v)}
+                  className="font-bold text-blue-950 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-blue-600" />
+                  참고할 컨셉 / 아이디어 문서 ({selectedDocIds.length}/{ideaFiles.length})
+                </button>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDocIds(ideaFiles.map((f) => f.id))}
+                    className="text-blue-700 hover:underline cursor-pointer"
+                  >
+                    전체 선택
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDocIds([])}
+                    className="text-[#57606a] hover:underline cursor-pointer"
+                  >
+                    해제
+                  </button>
+                </div>
+              </div>
+              {showDocPicker && (
+                <div className="flex flex-wrap gap-2">
+                  {ideaFiles.map((f) => {
+                    const checked = selectedDocIds.includes(f.id);
+                    return (
+                      <label
+                        key={f.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border cursor-pointer text-[11px] ${
+                          checked
+                            ? 'bg-white border-blue-400 text-blue-900 font-medium'
+                            : 'bg-white/60 border-[#d0d7de] text-[#57606a]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleDoc(f.id)}
+                        />
+                        {f.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* 3 Prompts */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
@@ -259,7 +473,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
                   </div>
                 )}
                 <textarea
-                  rows={8}
+                  rows={7}
                   value={item.val}
                   onChange={(e) => item.set(e.target.value)}
                   className="w-full p-2.5 text-xs border border-[#d0d7de] rounded-xl leading-relaxed focus:outline-none focus:ring-2 focus:ring-purple-400"

@@ -10,7 +10,9 @@ import type {
   GenerationLogEntry,
   GenerationRecord,
   LlmProviderRecord,
+  ModelOption,
   ProviderKind,
+  ProviderSlot,
 } from '../types/levelgen';
 
 async function lgFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
@@ -86,7 +88,14 @@ export const logoutAgyApi = () =>
   lgFetch<{ agyStatus: AgyStatusInfo }>('/api/levelgen/agy/logout', { method: 'POST' });
 
 export const fetchAgyModelsApi = async () =>
-  (await lgFetch<{ models: string[] }>('/api/levelgen/agy/models')).models;
+  (await lgFetch<{ models: ModelOption[] }>('/api/levelgen/agy/models')).models;
+
+export const fetchProviderModelsApi = async (providerId: string) =>
+  (
+    await lgFetch<{ models: ModelOption[] }>(
+      `/api/levelgen/providers/${encodeURIComponent(providerId)}/models`
+    )
+  ).models;
 
 export const fetchGenerations = async () =>
   (await lgFetch<{ generations: GenerationRecord[] }>('/api/levelgen/generations')).generations;
@@ -105,6 +114,10 @@ export const startGenerationApi = async (params: {
   criticModel?: string;
   evolverProviderId?: string;
   evolverModel?: string;
+  designerPool?: ProviderSlot[];
+  solverPool?: ProviderSlot[];
+  criticPool?: ProviderSlot[];
+  docIds?: string[];
   parentGenerationId?: string | null;
   evolutionNotes?: string;
 }) =>
