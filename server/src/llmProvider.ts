@@ -672,8 +672,15 @@ export async function callProviderLlm(params: {
   }
 
   if (row.kind === 'agy') {
-    params.onLog?.('info', `AGY CLI 호출 시작 (model=${model || 'CLI기본'}, effort=${effort})`);
-    const args = [
+    const modelHasEffortSuffix = Boolean(
+      model && /(?:^|[-_])(minimal|low|medium|high|max|xhigh)$/i.test(model)
+    );
+    const passEffort = Boolean(effort && !modelHasEffortSuffix);
+    params.onLog?.(
+      'info',
+      `AGY CLI 호출 시작 (model=${model || 'CLI기본'}, effort=${passEffort ? effort : '모델내장'})`
+    );
+    const baseArgs = [
       '-p',
       combinedPrompt,
       '--output-format',
@@ -684,13 +691,11 @@ export async function callProviderLlm(params: {
       '110s',
     ];
     if (model) {
-      args.push('--model', model);
+      baseArgs.push('--model', model);
     }
-    if (effort) {
-      args.push('--effort', effort);
-    }
+    const args = passEffort ? [...baseArgs, '--effort', effort] : baseArgs;
 
-    const res = await runCliProcess(
+    let res = await runCliProcess(
       AGY_CMD,
       args,
       getAgyEnv(),
@@ -699,6 +704,28 @@ export async function callProviderLlm(params: {
       params.signal,
       params.onLog
     );
+
+    if (
+      passEffort &&
+      res.code !== 0 &&
+      !res.aborted &&
+      !res.notInstalled &&
+      /conflicts with --effort|invalid model selection/i.test(
+        stripAnsi(`${res.stderr}\n${res.stdout}`)
+      )
+    ) {
+      params.onLog?.('warn', '--effort 충돌 감지, --effort 옵션 제외 후 재시도');
+      res = await runCliProcess(
+        AGY_CMD,
+        baseArgs,
+        getAgyEnv(),
+        null,
+        120000,
+        params.signal,
+        params.onLog
+      );
+    }
+
     const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
     if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
     if (res.notInstalled) {
