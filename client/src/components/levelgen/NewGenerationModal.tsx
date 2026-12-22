@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { FileText, Loader2, Plus, Rocket, Sparkles, Trash2, X } from 'lucide-react';
+import { FileText, Loader2, Plus, Rocket, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import {
   evolveGenerationApi,
+  fetchLevelGenDefaults,
   fetchProviderModelsApi,
   startGenerationApi,
 } from '../../lib/levelgenApi';
@@ -159,6 +160,28 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
 
   const getKind = (providerId: string) =>
     providers.find((p) => p.id === providerId)?.kind || 'openai_compat';
+
+  const handleResetToDefaults = async () => {
+    setEvolveError('');
+    try {
+      const fresh = await fetchLevelGenDefaults();
+      setDesignerPrompt(fresh.designerPrompt);
+      setSolverPrompt(fresh.solverPrompt);
+      setCriticPrompt(fresh.criticPrompt);
+      setEvolutionNotes('');
+      setEvolvedFromGenId(null);
+      setShowDiff(false);
+    } catch {
+      if (defaults) {
+        setDesignerPrompt(defaults.designerPrompt);
+        setSolverPrompt(defaults.solverPrompt);
+        setCriticPrompt(defaults.criticPrompt);
+        setEvolutionNotes('');
+        setEvolvedFromGenId(null);
+        setShowDiff(false);
+      }
+    }
+  };
 
   const handleEvolveInPlace = async () => {
     if (!sourceGen) return;
@@ -553,15 +576,26 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
 
           {/* 5. Prompts to Run */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-[#1f2328]">
                 실행할 3개 프롬프트 (제작기 / 풀이기 / 평가기)
               </div>
-              {sourceGen && !evolutionNotes && (
-                <span className="text-[11px] text-[#64748b]">
-                  현재 Gen {sourceGen.number} 프롬프트가 기본 입력되어 있습니다.
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {sourceGen && !evolutionNotes && (
+                  <span className="text-[11px] text-[#64748b]">
+                    현재 Gen {sourceGen.number} 프롬프트가 기본 입력되어 있습니다.
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleResetToDefaults}
+                  className="px-2 py-1 rounded-md border border-[#d0d7de] bg-white hover:bg-[#f3f4f6] text-[11px] font-medium text-[#334155] flex items-center gap-1 cursor-pointer"
+                  title="서버의 최신 기본 프롬프트(고점 극대화 구조)로 3개 프롬프트를 덮어씁니다"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  최신 기본 프롬프트로 초기화
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
               {[
