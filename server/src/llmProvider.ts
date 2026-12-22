@@ -613,7 +613,7 @@ export async function callProviderLlm(params: {
   }
 
   const startedAt = Date.now();
-  const timeoutMs = Math.max(30000, params.timeoutMs ?? 120000);
+  const timeoutMs = Math.max(30000, params.timeoutMs ?? 300000);
   const printTimeoutSec = Math.max(20, Math.floor((timeoutMs - 10000) / 1000));
   const model = (params.modelOverride || row.default_model || '').trim();
   const effort = ['low', 'medium', 'high'].includes(String(params.effortOverride || row.effort))
@@ -798,6 +798,7 @@ export async function testProviderConnection(providerId: string): Promise<{
   try {
     const reply = await callProviderLlm({
       providerId,
+      timeoutMs: 35000,
       systemPrompt: 'You are a connectivity test. Reply with exactly: OK',
       userPrompt: 'Ping',
       signal: AbortSignal.timeout(30000),
