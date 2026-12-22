@@ -601,6 +601,7 @@ export async function callProviderLlm(params: {
   modelOverride?: string;
   effortOverride?: string;
   timeoutMs?: number;
+  temperature?: number;
   systemPrompt: string;
   userPrompt: string;
   signal?: AbortSignal;
@@ -646,7 +647,7 @@ export async function callProviderLlm(params: {
             { role: 'system', content: params.systemPrompt },
             { role: 'user', content: params.userPrompt },
           ],
-          temperature: 0.7,
+          temperature: params.temperature ?? 0.7,
         }),
       });
     } catch (fetchErr) {
