@@ -655,29 +655,40 @@ export const LevelGenStudio: React.FC<LevelGenStudioProps> = ({ onOpenMapFile })
           ) : (
             <>
               {activeCand.status === 'running' && (
-                <div className="px-3.5 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Loader2 className="w-4 h-4 text-purple-600 animate-spin shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-bold truncate">
-                        {activeCand.concept?.startsWith('[')
-                          ? activeCand.concept
-                          : activeCand.title || '생성 중...'}
-                      </div>
-                      <div className="text-[11px] text-purple-700">
-                        완료된 단계는 아래 3단 패널에 즉시 표시됩니다.
-                        {activeGen && (
-                          <span className="ml-2 font-mono text-[10px] text-purple-600">
-                            (제작: {activeGen.designerProviderId} / 풀이: {activeGen.solverProviderId} / 평가: {activeGen.criticProviderId})
-                          </span>
-                        )}
+                activeGen?.status === 'running' ? (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-950 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-4 h-4 text-purple-600 animate-spin shrink-0" />
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">
+                          {activeCand.concept?.startsWith('[')
+                            ? activeCand.concept
+                            : activeCand.title || '생성 중...'}
+                        </div>
+                        <div className="text-[11px] text-purple-700">
+                          완료된 단계는 아래 3단 패널에 즉시 표시됩니다.
+                          {activeGen && (
+                            <span className="ml-2 font-mono text-[10px] text-purple-600">
+                              (제작: {activeGen.designerProviderId} / 풀이: {activeGen.solverProviderId} / 평가: {activeGen.criticProviderId})
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
+                    <span className="px-2 py-0.5 rounded-full bg-white border border-purple-200 font-mono text-[11px] font-bold text-purple-800 shrink-0">
+                      경과 {Math.max(0, Math.floor((nowMs - new Date(activeCand.createdAt).getTime()) / 1000))}초
+                    </span>
                   </div>
-                  <span className="px-2 py-0.5 rounded-full bg-white border border-purple-200 font-mono text-[11px] font-bold text-purple-800 shrink-0">
-                    경과 {Math.max(0, Math.floor((nowMs - new Date(activeCand.createdAt).getTime()) / 1000))}초
-                  </span>
-                </div>
+                ) : (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 flex items-center justify-between gap-2">
+                    <div className="font-bold">
+                      중단됨 (서버 재시작 또는 수동 중단)
+                    </div>
+                    <span className="text-[11px] text-amber-800">
+                      새 세대를 시작해 다시 생성해주세요.
+                    </span>
+                  </div>
+                )
               )}
 
               {/* 3-Column Parallel Review Area */}

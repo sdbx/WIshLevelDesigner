@@ -547,7 +547,7 @@ export async function callProviderLlm(params: {
       '--disable-slash-commands',
       '--no-server',
       '--print-timeout',
-      '180s',
+      '110s',
     ];
     if (model) {
       args.push('--model', model);
@@ -556,7 +556,7 @@ export async function callProviderLlm(params: {
       args.push('--effort', effort);
     }
 
-    const res = await runCliProcess(AGY_CMD, args, getAgyEnv(), null, 200000, params.signal);
+    const res = await runCliProcess(AGY_CMD, args, getAgyEnv(), null, 120000, params.signal);
     if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');
     if (res.notInstalled) {
       throw new Error('서버에 Antigravity CLI (agy)가 설치되어 있지 않습니다.');
@@ -589,7 +589,7 @@ export async function callProviderLlm(params: {
     args,
     { ...process.env, CODEX_HOME: CODEX_HOME_DIR },
     combinedPrompt,
-    200000,
+    120000,
     params.signal
   );
   if (res.aborted) throw new Error('사용자에 의해 실행이 중단되었습니다.');

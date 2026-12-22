@@ -106,9 +106,27 @@ function safeParseJson<T>(raw: string, fallback: T): T {
 }
 
 export function clearStaleGenerations(): void {
+  const now = new Date().toISOString();
+  const affectedRows = db
+    .prepare(
+      `SELECT DISTINCT generation_id FROM level_gen_candidates WHERE status = 'running'`
+    )
+    .all() as unknown as Array<{ generation_id: string }>;
+
   db.prepare(
     `UPDATE level_gen_generations SET status = 'stopped' WHERE status = 'running'`
   ).run();
+  db.prepare(
+    `UPDATE level_gen_candidates
+     SET status = 'failed',
+         error_message = '서버 재시작/배포로 인해 중단되었습니다. 새 세대를 시작해주세요.',
+         updated_at = ?
+     WHERE status = 'running'`
+  ).run(now);
+
+  for (const row of affectedRows) {
+    refreshGenerationCounters(row.generation_id);
+  }
 }
 
 export function listGenerations() {
@@ -614,13 +632,20 @@ export function startGenerationBatch(params: {
 
 export function stopGenerationBatch(genId: string): { stopped: boolean } {
   const ac = activeGenerations.get(genId);
+  const now = new Date().toISOString();
   if (ac) {
     ac.abort();
-    db.prepare(`UPDATE level_gen_generations SET status = 'stopped' WHERE id = ?`).run(genId);
-    return { stopped: true };
   }
   db.prepare(`UPDATE level_gen_generations SET status = 'stopped' WHERE id = ?`).run(genId);
-  return { stopped: false };
+  db.prepare(
+    `UPDATE level_gen_candidates
+     SET status = 'failed',
+         error_message = '사용자에 의해 중단되었습니다.',
+         updated_at = ?
+     WHERE generation_id = ? AND status = 'running'`
+  ).run(now, genId);
+  refreshGenerationCounters(genId);
+  return { stopped: Boolean(ac) };
 }
 
 export function deleteGeneration(genId: string): { deleted: boolean } {
