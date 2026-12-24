@@ -89,9 +89,12 @@ export const DEFAULT_GM_PROMPT = `당신은 WishWalk 3D 1인칭 게임의 **무�
    - ⭕ "원숭이 손의 눈이 대상을 잡지 못해 아무 반응도 일어나지 않는다."
    - ⭕ "열린 문 쪽으로 손을 뻗었지만 아무 일도 벌어지지 않는다."
    - ⭕ "방문을 밀자 반대편 옷장 문이 똑같은 폭으로 함께 열리다가 둘 다 중간에서 덜컹 멈춘다."
-3. **선언하지 않은 행동 미리 수행·스포일러 금지**:
+3. **기획서에 없는 표식·상징·비유 창작 금지**:
+   - 기획서의 \`rooms\`·\`objects\`에 없는 표식, 문양, 각인, 빛, 소리, 쪽지를 임의로 지어내어 권한이나 기믹을 우회 암시하지 마세요. (❌ "원숭이 손에 귀 모양의 표식이 보인다", ❌ "벽에 기묘한 문양이 빛난다")
+   - 오직 기획서에 명시된 사물과 물리적 상태만 있는 그대로 건조하게 묘사하세요.
+4. **선언하지 않은 행동 미리 수행·스포일러 금지**:
    - 플레이어가 이번 턴에 직접 선언한 행동의 **눈에 보이고 귀에 들리는 즉각 결과만 1~3문장**으로 출력하세요.
-4. **엄격한 물리·상태·탈출 판정**:
+5. **엄격한 물리·상태·탈출 판정**:
    - 이전 턴들에서 바뀐 상태(열림/닫힘, 이동, 끊긴 연결, 바뀐 방향 등)를 누적 유지하세요.
    - 기획서의 \`goal\`(탈출 조건)을 실제로 물리적으로 충족했을 때만 \`cleared: true\`로 출력하세요. 조건 미충족 상태에서 플레이어가 "탈출한다"고 선언해도 막히는 현상만 묘사하고 \`cleared: false\`를 유지하세요.
 
@@ -771,13 +774,20 @@ async function runInteractiveSolverLoop(params: {
 
   const gmSystemPrompt = (gen.gm_prompt || '').trim() || DEFAULT_GM_PROMPT;
 
-  // Turn 0 receives ONLY visible room layout & object initial states — NEVER hiddenLinks, interactions, or goal
+  // Turn 0 receives ONLY visible room layout & object initial states — NEVER abilities, hiddenLinks, interactions, or goal
   const rawObjects = Array.isArray(designObj.objects)
     ? (designObj.objects as Array<Record<string, unknown>>)
     : [];
+  const abilitiesList = Array.isArray(designObj.abilities)
+    ? (designObj.abilities as unknown[]).map((a) => String(a || '').trim()).filter(Boolean)
+    : [];
+  const abilitiesHudLine =
+    abilitiesList.length > 0
+      ? `[현재 단계까지 언락된 접근 권한] ${abilitiesList.join(', ')}`
+      : '[현재 단계까지 언락된 접근 권한] 없음 (원숭이 손 기본 링크 조작만 가능)';
+
   const turn0VisibleSpec = {
     title: designObj.title,
-    abilities: designObj.abilities || [],
     rooms: designObj.rooms || designObj.roomsSummary || [],
     objects: rawObjects.map((o) => ({
       name: o.name,
@@ -818,7 +828,8 @@ async function runInteractiveSolverLoop(params: {
       JSON.stringify(turn0VisibleSpec, null, 2),
       '',
       '지금은 0턴(플레이어 최초 진입)입니다.',
-      '플레이어 눈앞에 보이는 방의 구조·문·사물들의 초기 모습과 보유 접근 권한만 건조하게 2~4문장으로 묘사하세요.',
+      '플레이어 눈앞에 보이는 방의 구조·문·사물들의 초기 상태만 기획서에 적힌 그대로 건조하게 2~4문장으로 묘사하세요.',
+      '보유 권한이나 원숭이 손의 외형·표식·문양을 지어내거나 언급하지 마세요(권한은 별도 UI로 플레이어에게 이미 표시됩니다).',
       '안내 문구("~할 수 있습니다", "~해보세요", 선택지, 시스템 설명)는 절대 쓰지 마세요.',
       'JSON: {"outcome":"0턴 초기 방 묘사","cleared":false}',
     ].join('\n'),
@@ -826,7 +837,8 @@ async function runInteractiveSolverLoop(params: {
     onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '2/3 GM 0턴'),
   });
   const gmTurn0Obj = extractJsonObject(gmTurn0Raw);
-  const initialScene = String(gmTurn0Obj?.outcome || gmTurn0Raw).trim();
+  const gmTurn0Scene = String(gmTurn0Obj?.outcome || gmTurn0Raw).trim();
+  const initialScene = `${abilitiesHudLine}\n${gmTurn0Scene}`;
 
   const playerSys = [
     gen.solver_prompt,
@@ -1272,28 +1284,29 @@ async function runRefineCandidatePipeline(
       (cm) => `- [${cm.pane} 인라인] "${cm.quote.slice(0, 100)}" -> ${cm.comment}`
     );
 
-    const designerSys = [
-      gen.designer_prompt,
-      '',
-      '당신은 지금 **기존 초안의 핵심 재미와 아이디어를 살리면서, 블라인드 플레이어 로그·평가기(일상 자연스러움/구현성 지적)·사람 피드백으로 발견된 결함만 수술적으로 개선**하는 단계입니다.',
-      '- 최우선 순위는 **사람의 피드백**(종합 메모, 인라인 댓글, 👍/👎, 대댓글, 라운드 공통 지시)입니다.',
-      '- 사람이 👎(부적절) 표시한 비평은 무시하세요.',
-      '- 억지 장치방(발판·도르래·빗장·레버) 지적을 받았다면 핵심 기믹은 살리면서 일상 방과 일상 사물로 자연스럽게 교체하세요.',
-      '',
-      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
-      JSON.stringify({
-        changeNote: '이전 버전 대비 핵심 변경점 요약 (1~3문장)',
-        ...DESIGNER_SCHEMA_OBJ,
-      }),
-    ].join('\n');
+    // Strip internal metadata from previous design to reduce noise
+    const prevDesignClean = { ...(parentCand.design || {}) };
+    delete prevDesignClean._meta;
 
-    const designerUser = [
-      dbBrief,
+    const feedbackPriorityBlock = [
+      '[1. 사람 피드백 — 최우선 반영]',
+      roundNote.trim() ? `- 이번 라운드 공통 지시: ${roundNote.trim()}` : '',
+      parentCand.humanSummary.trim()
+        ? `- 종합 피드백: ${parentCand.humanSummary.trim()}`
+        : '- 종합 피드백: (없음)',
+      humanComments.length > 0 ? humanComments.join('\n') : '- 인라인 댓글: (없음)',
       '',
-      `[이전 버전 기획서 (점수: ${parentCand.score}점 / 블라인드 클리어: ${parentCand.passedStage1 ? '성공' : '실패'})]`,
-      JSON.stringify(parentCand.design, null, 2),
+      '[2. 평가기 핵심 결함 및 일상 자연스러움 진단]',
+      `이전 점수: ${parentCand.score}점 / 블라인드 클리어: ${parentCand.passedStage1 ? '성공' : '실패'}`,
+      `요약: ${String(parentCand.critic.summary || '(없음)')}`,
+      parentCand.critic.naturalnessReview
+        ? `일상 자연스러움 진단: ${String(parentCand.critic.naturalnessReview)}`
+        : '',
+      `카테고리: ${(parentCand.categories || []).join(', ') || '(없음)'}`,
+      acceptedCritiques.length > 0 ? acceptedCritiques.join('\n') : '(개별 비평 없음)',
+      rejectedCritiques.length > 0 ? `\n[무시할 부적절 비평]\n${rejectedCritiques.join('\n')}` : '',
       '',
-      '[이전 버전 블라인드 플레이 로그 요약]',
+      '[3. 이전 버전 블라인드 플레이 로그]',
       JSON.stringify(
         {
           canSolveNaturally: parentCand.solver.canSolveNaturally,
@@ -1304,39 +1317,110 @@ async function runRefineCandidatePipeline(
         null,
         2
       ),
-      '',
-      '[이전 버전 통합 평가기 총평]',
-      `요약: ${String(parentCand.critic.summary || '(없음)')}`,
-      parentCand.critic.naturalnessReview
-        ? `일상 자연스러움 진단: ${String(parentCand.critic.naturalnessReview)}`
-        : '',
-      `카테고리: ${(parentCand.categories || []).join(', ') || '(없음)'}`,
-      acceptedCritiques.length > 0 ? acceptedCritiques.join('\n') : '(개별 비평 없음)',
-      rejectedCritiques.length > 0 ? `\n[무시할 부적절 비평]\n${rejectedCritiques.join('\n')}` : '',
-      '',
-      '[사람 피드백 — 최우선 반영]',
-      roundNote.trim() ? `- 이번 라운드 공통 지시: ${roundNote.trim()}` : '',
-      parentCand.humanSummary.trim()
-        ? `- 종합 피드백: ${parentCand.humanSummary.trim()}`
-        : '- 종합 피드백: (없음)',
-      humanComments.length > 0 ? humanComments.join('\n') : '- 인라인 댓글: (없음)',
-      '',
-      '위 피드백을 반영해 개선된 레벨 기획서 JSON을 작성하세요. `changeNote`에 무엇을 왜 고쳤는지 요약하세요.',
     ]
       .filter((line) => line !== '')
       .join('\n');
 
+    const antiBandAidRules = [
+      '[절대 금지 — 1차원적 회피·땜질 패턴 (하나라도 쓰면 개선 실패)]',
+      '1. 쪽지·명판·표식·빛나는 실 추가 회피 금지: "단서 부족/눈치채기 어렵다" 지적에 설명 쪽지·각인·시각 효과를 덧붙여 떠먹이지 마세요. 플레이어가 자연스럽게 만질 수밖에 없는 일상 동작에서 물리적 이상 반응이 드러나게 구조를 바꾸세요.',
+      '2. 이름만 갈아끼우기(리네이밍) 금지: "억지 장치방" 지적에 바닥 발판을 "마룻바닥"으로, 도르래를 "커튼줄"로 이름만 바꾸지 마세요. 그 장치 메커니즘 자체를 버리고, 그 방에 원래 존재하는 일상 사물의 고유 동작으로 재설계하세요.',
+      '3. 예외 금지·잠금장치 덧대기 금지: "우회/모순" 지적에 임의 자물쇠·유리관·"이건 못 만진다" 같은 예외 규칙을 덧붙여 땜질하지 마세요. 핵심 규칙 자체의 상호작용을 다듬어 해결하세요.',
+      '4. 기믹 삭제·하향 평준화 금지: 지적받은 요소를 통째로 빼서 재미없는 1단계 직선 퍼즐로 만들지 마세요. 핵심 "아하!"의 밀도를 유지하거나 더 날카롭게 만드세요.',
+      '5. 관측창·구멍 뚫기 땜질 금지: "시야선 단절" 지적에 대충 창살/유리창을 뚫지 말고, 방 배치와 오브젝트 위치 자체를 재배치하세요.',
+      '- 보존할 것은 오직 핵심 발상(coreGimmick) 1문장뿐입니다. 구조적 결함이면 기존 방/오브젝트를 복사하지 말고 과감히 갈아엎으세요.',
+    ].join('\n');
+
+    // Stage 1-A: Root-cause redesign plan (breaks copy-paste anchoring & 1D band-aid evasion)
     appendGenLog(
       gen.id,
       'info',
-      `개선 제작기 호출 시작 (이전 ${parentCand.score}점) — ${slotLabel(designerSlot)}`,
+      `[1-A] 근본 원인 수정 설계 중 (이전 ${parentCand.score}점) — ${slotLabel(designerSlot)}`,
+      idx,
+      '1/3 개선 설계'
+    );
+    const planSys = [
+      '당신은 WishWalk 퍼즐 레벨의 수석 리디자인 디렉터입니다.',
+      '당신의 임무는 기존 초안의 결함을 **1차원적 땜질/회피 없이 근본 구조에서 해결하는 수정 설계도**를 먼저 세우는 것입니다.',
+      '',
+      antiBandAidRules,
+      '',
+      '반드시 순수 JSON 객체 하나만 출력하세요:',
+      JSON.stringify({
+        preserveCore: '반드시 살릴 핵심 발상(coreGimmick) 1문장',
+        issues: [
+          {
+            problem: '해결해야 할 핵심 결함 (사람 피드백·major 비평)',
+            bandAidToAvoid: '절대 하면 안 되는 1차원적 회피/땜질 방식',
+            rootCauseFix: '방 구조·일상 사물·상호작용 규칙 자체를 바꾸는 근본 해결안',
+          },
+        ],
+        redesignBlueprint: '새 방 배치·교체할 오브젝트·핵심 상호작용 흐름 요약 (3~6문장)',
+      }),
+    ].join('\n');
+
+    const planUser = [
+      feedbackPriorityBlock,
+      '',
+      '[4. 이전 버전 기획서 (참고용 — 구조 결함이면 과감히 갈아엎을 것)]',
+      JSON.stringify(prevDesignClean, null, 2),
+      '',
+      '위 사람 피드백과 평가기 결함을 빠짐없이 1:1로 진단하고, 1차원적 회피를 배제한 근본 수정 설계도 JSON을 작성하세요.',
+    ].join('\n');
+
+    const planRaw = await callProviderLlm({
+      providerId: designerSlot.providerId,
+      modelOverride: designerSlot.model || undefined,
+      temperature: 0.45,
+      systemPrompt: planSys,
+      userPrompt: planUser,
+      signal,
+      onLog: (lvl, msg) => appendGenLog(gen.id, lvl, msg, idx, '1/3 개선 설계'),
+    });
+    const planObj = extractJsonObject(planRaw);
+
+    // Stage 1-B: Write full redesigned level spec following the root-cause blueprint
+    const designerSys = [
+      gen.designer_prompt,
+      '',
+      '당신은 지금 위에서 수립한 **근본 수정 설계도(Redesign Blueprint)**를 바탕으로, 기존 초안의 결함을 구조적으로 해결한 새 레벨 기획서를 작성하는 단계입니다.',
+      '- 최우선 순위는 **사람의 피드백**(종합 메모, 인라인 댓글, 👍/👎, 대댓글, 라운드 공통 지시)과 **근본 수정 설계도**입니다.',
+      '- 사람이 👎(부적절) 표시한 비평은 무시하세요.',
+      '',
+      antiBandAidRules,
+      '',
+      '반드시 순수 JSON 객체 하나만 출력하세요. 형식:',
+      JSON.stringify({
+        changeNote: '이전 버전 대비 땜질이 아닌 어떤 구조적 변경으로 결함을 해결했는지 요약 (2~3문장)',
+        ...DESIGNER_SCHEMA_OBJ,
+      }),
+    ].join('\n');
+
+    const designerUser = [
+      '[최우선 — 근본 수정 설계도 (반드시 이 설계대로 구조를 재작성)]',
+      planObj ? JSON.stringify(planObj, null, 2) : planRaw.slice(0, 2000),
+      '',
+      feedbackPriorityBlock,
+      '',
+      dbBrief,
+      '',
+      '[참고용 이전 버전 기획서 — 복사 금지, 설계도에 따라 새로 작성]',
+      JSON.stringify(prevDesignClean, null, 2),
+      '',
+      '위 근본 수정 설계도와 사람 피드백을 100% 반영해 개선된 레벨 기획서 JSON을 작성하세요.',
+    ].join('\n');
+
+    appendGenLog(
+      gen.id,
+      'info',
+      `[1-B] 개선 기획서 작성 시작 (이전 ${parentCand.score}점) — ${slotLabel(designerSlot)}`,
       idx,
       '1/3 개선 제작기'
     );
     const designerRaw = await callProviderLlm({
       providerId: designerSlot.providerId,
       modelOverride: designerSlot.model || undefined,
-      temperature: 0.75,
+      temperature: 0.65,
       systemPrompt: designerSys,
       userPrompt: designerUser,
       signal,
