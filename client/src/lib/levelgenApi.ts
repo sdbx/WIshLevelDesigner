@@ -125,6 +125,7 @@ export const startGenerationApi = async (params: {
   designerPrompt: string;
   solverPrompt: string;
   criticPrompt: string;
+  gmPrompt?: string;
   designerProviderId: string;
   designerModel?: string;
   solverProviderId: string;

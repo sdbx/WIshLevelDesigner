@@ -30,6 +30,7 @@ export interface DefaultPrompts {
   designerPrompt: string;
   solverPrompt: string;
   criticPrompt: string;
+  gmPrompt?: string;
 }
 
 export interface ModelOption {
@@ -65,6 +66,7 @@ export interface GenerationRecord {
   designerPrompt: string;
   solverPrompt: string;
   criticPrompt: string;
+  gmPrompt?: string;
   designerProviderId: string;
   designerModel: string;
   solverProviderId: string;
@@ -288,6 +290,7 @@ export interface EvolutionResult {
   designerPrompt: string;
   solverPrompt: string;
   criticPrompt: string;
+  gmPrompt?: string;
   changeSummary: string;
   stats: {
     candidateCount: number;

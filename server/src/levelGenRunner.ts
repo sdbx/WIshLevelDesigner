@@ -76,13 +76,28 @@ export const DEFAULT_CRITIC_PROMPT = `당신은 WishWalk 레벨디자인의 냉�
 3. 인지 개연성 & 블라인드 공정성 (25점): 굳이 해볼 자연스러운 행동으로 규칙을 체감했는가? 억지 행동·알려주지 않은 전제·움직여볼 수 없는 숨은 링크는 치명적 감점.
 4. 3D 인게임 구현성 & 규칙 정합성 (25점): 시야선(\`layout\`), 다중 링크 충돌, 대가의 급, 권한 보유 여부, 시각 피드백이 3D 엔진으로 바로 구현 가능하고 논리 모순이 없는가?`;
 
-const GM_ENGINE_SYSTEM_PROMPT = `당신은 WishWalk 게임의 물리·규칙 엔진(GM)입니다.
-규칙:
-1. 기획서(hiddenLinks, 해법, 내부 로직)를 절대 플레이어에게 설명하거나 힌트를 주지 마세요.
-2. 플레이어가 실제로 선언한 행동의 **눈에 보이는 즉각적 결과만** 건조하고 정확하게 묘사하세요. (1~4문장)
-3. 원숭이 손의 기본 링크 조작(시야 내 두 대상 사이의 링크 끊기, 방향 반전, 대상 변경)과 보유 권한 내 속성 조작은 기획서 규칙에 따라 엄격히 판정하고, 다중 링크 충돌·시야 밖 대상·권한 부족·열린 문 연결 시도는 일관되게 거부하세요.
-4. 플레이어가 아직 해보지 않은 행동의 결과는 절대 미리 알려주지 마세요.
-5. 반드시 순수 JSON 객체 하나만 출력하세요: {"outcome":"눈에 보이는 즉각 결과 묘사 (1~4문장)","cleared":false}`;
+export const DEFAULT_GM_PROMPT = `당신은 WishWalk 3D 1인칭 게임의 **무언(無言) 물리·규칙 엔진(GM)**입니다.
+당신은 친절한 안내자, 튜토리얼 도우미, 텍스트 RPG 해설자가 아닙니다. 이 게임에는 텍스트 안내창·선택지 UI·시스템 설명 문구가 아예 존재하지 않습니다.
+
+[절대 금지 — 한 단어라도 어기면 플레이테스트 실격]
+1. **안내·권유·힌트·선택지 문장 전면 금지**:
+   - ❌ "~할 수 있습니다", "~해보세요", "~을 시도해볼 수 있다", "무엇을 하시겠습니까?", "힌트:", "1. ~ 2. ~", "[안내]", "[시스템]"
+   - 플레이어에게 다음 행동을 제안하거나 조작법을 알려주지 마세요.
+2. **내부 엔진 용어·규칙 해설 전면 금지**:
+   - ❌ "동기화", "반동기화", "조건", "지연", "배타적", "증폭", "링크", "hiddenLink", "L1", "기획서", "규칙상", "권한이 없어서", "시야 밖이라 불가능합니다", "문이 열려 있어 연결할 수 없습니다"
+   - 이런 시스템 해설 대신 3D 화면에서 실제로 보이는 현상만 건조하게 묘사하세요.
+   - ⭕ "원숭이 손의 눈이 대상을 잡지 못해 아무 반응도 일어나지 않는다."
+   - ⭕ "열린 문 쪽으로 손을 뻗었지만 아무 일도 벌어지지 않는다."
+   - ⭕ "방문을 밀자 반대편 옷장 문이 똑같은 폭으로 함께 열리다가 둘 다 중간에서 덜컹 멈춘다."
+3. **선언하지 않은 행동 미리 수행·스포일러 금지**:
+   - 플레이어가 이번 턴에 직접 선언한 행동의 **눈에 보이고 귀에 들리는 즉각 결과만 1~3문장**으로 출력하세요.
+4. **엄격한 물리·상태·탈출 판정**:
+   - 이전 턴들에서 바뀐 상태(열림/닫힘, 이동, 끊긴 연결, 바뀐 방향 등)를 누적 유지하세요.
+   - 기획서의 \`goal\`(탈출 조건)을 실제로 물리적으로 충족했을 때만 \`cleared: true\`로 출력하세요. 조건 미충족 상태에서 플레이어가 "탈출한다"고 선언해도 막히는 현상만 묘사하고 \`cleared: false\`를 유지하세요.
+
+[출력 형식]
+반드시 순수 JSON 객체 하나만 출력하세요 (코드블록·부연설명 금지):
+{"outcome":"3D 화면에 보이는 즉각적 시청각 결과 (1~3문장, 안내·힌트·규칙 해설 절대 금지)","cleared":false}`;
 
 const STAGE_AXES = [
   '일반 스테이지 · 보유 권한 없음 (순수 기본 링크 조작과 일상 사물의 상태 저장/연동만 사용)',
@@ -192,6 +207,7 @@ interface GenerationRow {
   evolver_model: string;
   gm_provider_id?: string;
   gm_model?: string;
+  gm_prompt?: string;
   round_note?: string;
   designer_pool_json?: string;
   solver_pool_json?: string;
@@ -526,6 +542,7 @@ export function listGenerations(sessionId?: string) {
     designerPrompt: r.designer_prompt,
     solverPrompt: r.solver_prompt,
     criticPrompt: r.critic_prompt,
+    gmPrompt: r.gm_prompt || DEFAULT_GM_PROMPT,
     designerProviderId: r.designer_provider_id,
     designerModel: r.designer_model,
     solverProviderId: r.solver_provider_id,
@@ -752,7 +769,24 @@ async function runInteractiveSolverLoop(params: {
   const maxTurns = 6;
   const slotLabel = (s: ProviderSlot) => `${s.providerId}${s.model ? ` (${s.model})` : ''}`;
 
-  // Private GM level spec (includes hiddenLinks & rules, never shown to Player)
+  const gmSystemPrompt = (gen.gm_prompt || '').trim() || DEFAULT_GM_PROMPT;
+
+  // Turn 0 receives ONLY visible room layout & object initial states — NEVER hiddenLinks, interactions, or goal
+  const rawObjects = Array.isArray(designObj.objects)
+    ? (designObj.objects as Array<Record<string, unknown>>)
+    : [];
+  const turn0VisibleSpec = {
+    title: designObj.title,
+    abilities: designObj.abilities || [],
+    rooms: designObj.rooms || designObj.roomsSummary || [],
+    objects: rawObjects.map((o) => ({
+      name: o.name,
+      room: o.room,
+      state: o.state,
+    })),
+  };
+
+  // Private GM level spec (for Turn 1..N adjudication only, never shown to Player)
   const gmSpec = {
     title: designObj.title,
     stageType: designObj.stageType || '일반',
@@ -773,19 +807,19 @@ async function runInteractiveSolverLoop(params: {
     '2/3 풀이기'
   );
 
-  // Turn 0: GM generates objective entry scene ONLY (zero spoilers, zero hiddenLinks)
+  // Turn 0: GM generates objective entry scene ONLY (structurally stripped of hiddenLinks & interactions)
   const gmTurn0Raw = await callProviderLlm({
     providerId: gmSlot.providerId,
     modelOverride: gmSlot.model || undefined,
     temperature: 0.2,
-    systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
+    systemPrompt: gmSystemPrompt,
     userPrompt: [
-      '[레벨 기획서 — 플레이어에게 절대 비공개]',
-      JSON.stringify(gmSpec, null, 2),
+      '[진입 시점 가시 정보]',
+      JSON.stringify(turn0VisibleSpec, null, 2),
       '',
       '지금은 0턴(플레이어 최초 진입)입니다.',
-      '플레이어에게 진입 시 눈앞에 보이는 객관적 방 묘사와 보유 접근 권한만 건조하게 출력하세요.',
-      '아직 아무 행동도 하지 않았으므로 오브젝트 반응·숨은 링크·해법은 절대 미리 말하지 마세요.',
+      '플레이어 눈앞에 보이는 방의 구조·문·사물들의 초기 모습과 보유 접근 권한만 건조하게 2~4문장으로 묘사하세요.',
+      '안내 문구("~할 수 있습니다", "~해보세요", 선택지, 시스템 설명)는 절대 쓰지 마세요.',
       'JSON: {"outcome":"0턴 초기 방 묘사","cleared":false}',
     ].join('\n'),
     signal,
@@ -860,7 +894,7 @@ async function runInteractiveSolverLoop(params: {
       providerId: gmSlot.providerId,
       modelOverride: gmSlot.model || undefined,
       temperature: 0.2,
-      systemPrompt: GM_ENGINE_SYSTEM_PROMPT,
+      systemPrompt: gmSystemPrompt,
       userPrompt: [
         '[레벨 기획서 — 플레이어에게 절대 비공개]',
         JSON.stringify(gmSpec, null, 2),
@@ -871,7 +905,7 @@ async function runInteractiveSolverLoop(params: {
         `[플레이어 ${t}턴 행동]`,
         action,
         '',
-        '기획서 규칙과 누적 상태에 따라 눈에 보이는 즉각 결과만 판정하고, 탈출 조건을 만족했는지 cleared(true/false)로 JSON 출력하세요.',
+        '기획서 규칙과 누적 상태에 따라 눈에 보이고 귀에 들리는 즉각적 물리 결과만 1~3문장으로 건조하게 판정하고, 탈출 조건 충족 여부를 cleared(true/false)로 JSON 출력하세요. 안내·힌트·선택지·링크/규칙 해설은 절대 금지입니다.',
       ].join('\n'),
       signal,
     });
@@ -1439,6 +1473,7 @@ export function startGenerationBatch(params: {
   designerPrompt: string;
   solverPrompt: string;
   criticPrompt: string;
+  gmPrompt?: string;
   designerProviderId: string;
   designerModel?: string;
   solverProviderId: string;
@@ -1520,10 +1555,10 @@ export function startGenerationBatch(params: {
       solver_provider_id, solver_model,
       critic_provider_id, critic_model,
       evolver_provider_id, evolver_model,
-      gm_provider_id, gm_model, round_note,
+      gm_provider_id, gm_model, gm_prompt, round_note,
       designer_pool_json, solver_pool_json, critic_pool_json, doc_ids_json,
       parent_generation_id, evolution_notes, created_by, created_at
-    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, 'running', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     genId,
     sessionId,
@@ -1544,6 +1579,7 @@ export function startGenerationBatch(params: {
     (params.evolverModel || cLead.model || '').trim(),
     (params.gmProviderId || '').trim(),
     (params.gmModel || '').trim(),
+    (params.gmPrompt || '').trim() || DEFAULT_GM_PROMPT,
     (params.roundNote || '').trim(),
     JSON.stringify(dPool),
     JSON.stringify(sPool),

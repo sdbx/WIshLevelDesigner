@@ -3,6 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from './auth.js';
 import {
   DEFAULT_CRITIC_PROMPT,
   DEFAULT_DESIGNER_PROMPT,
+  DEFAULT_GM_PROMPT,
   DEFAULT_SOLVER_PROMPT,
   addCandidateComment,
   deleteCandidateComment,
@@ -41,6 +42,7 @@ levelGenRouter.get('/defaults', requireAuth, (_req: AuthenticatedRequest, res: R
     designerPrompt: DEFAULT_DESIGNER_PROMPT,
     solverPrompt: DEFAULT_SOLVER_PROMPT,
     criticPrompt: DEFAULT_CRITIC_PROMPT,
+    gmPrompt: DEFAULT_GM_PROMPT,
   });
 });
 
@@ -151,6 +153,7 @@ levelGenRouter.post('/generations', requireAuth, (req: AuthenticatedRequest, res
       designerPrompt: String(req.body?.designerPrompt || DEFAULT_DESIGNER_PROMPT),
       solverPrompt: String(req.body?.solverPrompt || DEFAULT_SOLVER_PROMPT),
       criticPrompt: String(req.body?.criticPrompt || DEFAULT_CRITIC_PROMPT),
+      gmPrompt: String(req.body?.gmPrompt || DEFAULT_GM_PROMPT),
       designerProviderId: String(req.body?.designerProviderId || 'codex-default'),
       designerModel: String(req.body?.designerModel || ''),
       solverProviderId: String(req.body?.solverProviderId || 'codex-default'),

@@ -102,6 +102,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
   const [designerPrompt, setDesignerPrompt] = useState('');
   const [solverPrompt, setSolverPrompt] = useState('');
   const [criticPrompt, setCriticPrompt] = useState('');
+  const [gmPrompt, setGmPrompt] = useState('');
   const [designerFeedback, setDesignerFeedback] = useState('');
   const [solverFeedback, setSolverFeedback] = useState('');
   const [criticFeedback, setCriticFeedback] = useState('');
@@ -149,10 +150,12 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
       setDesignerPrompt(sourceGen.designerPrompt);
       setSolverPrompt(sourceGen.solverPrompt);
       setCriticPrompt(sourceGen.criticPrompt);
+      setGmPrompt(sourceGen.gmPrompt || defaults?.gmPrompt || '');
     } else {
       setDesignerPrompt(defaults?.designerPrompt ?? '');
       setSolverPrompt(defaults?.solverPrompt ?? '');
       setCriticPrompt(defaults?.criticPrompt ?? '');
+      setGmPrompt(defaults?.gmPrompt ?? '');
     }
     setDesignerFeedback('');
     setSolverFeedback('');
@@ -196,6 +199,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
       setDesignerPrompt(fresh.designerPrompt);
       setSolverPrompt(fresh.solverPrompt);
       setCriticPrompt(fresh.criticPrompt);
+      setGmPrompt(fresh.gmPrompt ?? '');
       setEvolutionNotes('');
       setEvolvedFromGenId(null);
       setShowDiff(false);
@@ -204,6 +208,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         setDesignerPrompt(defaults.designerPrompt);
         setSolverPrompt(defaults.solverPrompt);
         setCriticPrompt(defaults.criticPrompt);
+        setGmPrompt(defaults.gmPrompt ?? '');
         setEvolutionNotes('');
         setEvolvedFromGenId(null);
         setShowDiff(false);
@@ -270,6 +275,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
         designerPrompt,
         solverPrompt,
         criticPrompt,
+        gmPrompt,
         designerProviderId: dLead.providerId,
         designerModel: dLead.model,
         solverProviderId: sLead.providerId,
@@ -683,7 +689,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-xs font-bold text-[#1f2328]">
-                실행할 3개 프롬프트 (제작기 / 풀이기 / 평가기)
+                실행할 4개 프롬프트 (제작기 / 풀이기 / GM 엔진 / 평가기)
               </div>
               <div className="flex items-center gap-2">
                 {sourceGen && !evolutionNotes && (
@@ -702,7 +708,7 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
                 </button>
               </div>
             </div>
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
               {[
                 {
                   label: '제작기 프롬프트 (Designer)',
@@ -715,6 +721,12 @@ export const NewGenerationModal: React.FC<NewGenerationModalProps> = ({
                   val: solverPrompt,
                   set: setSolverPrompt,
                   prev: sourceGen?.solverPrompt,
+                },
+                {
+                  label: 'GM 엔진 프롬프트 (3D 물리·규칙 판정)',
+                  val: gmPrompt,
+                  set: setGmPrompt,
+                  prev: sourceGen?.gmPrompt,
                 },
                 {
                   label: '평가기 프롬프트 (Critic)',
